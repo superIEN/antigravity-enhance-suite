@@ -720,10 +720,11 @@ def cmd_install(args):
 
     if is_cli_only:
         ver = read_cli_version(prod_ls)
-        orig_cli_bak = runtime_dir / f"{prod_ls.name}.orig_{ver}.bak"
+        cli_base_name = prod_ls.name.lower()
+        orig_cli_bak = runtime_dir / f"{cli_base_name}.orig_{ver}.bak"
         if not orig_cli_bak.exists():
             shutil.copy2(prod_ls, orig_cli_bak)
-        cand_cli = runtime_dir / f"{prod_ls.name}.v3.candidate"
+        cand_cli = runtime_dir / f"{cli_base_name}.v3.candidate"
         ls_receipt = build_ls.build_and_verify_ls(orig_cli_bak, cand_cli)
         ls_deployed_live = False
         for target_ls in ls_bins:
@@ -945,7 +946,7 @@ def cmd_rollback(args):
     ls_bins = paths["ls_bins"]
     if paths.get("is_cli_only", False):
         ver = read_cli_version(prod_ls)
-        orig_cli_bak = runtime_dir / f"{prod_ls.name}.orig_{ver}.bak"
+        orig_cli_bak = runtime_dir / f"{prod_ls.name.lower()}.orig_{ver}.bak"
         if not orig_cli_bak.exists():
             raise FileNotFoundError(f"CLI baseline backup {orig_cli_bak.name} not found in {runtime_dir}")
         for target_ls in ls_bins:
