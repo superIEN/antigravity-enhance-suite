@@ -12,7 +12,7 @@
   - 适配 Electron 宿主 `v2.34.0`、`v2.35.1` 生命周期锚点：`ipcHandlers.js` 兼容 `hasCustomWindowControls(win)` 自绘标题栏窗口保护，避免在无原生标题栏覆盖层的窗口上触发异常；`main.js` 对齐新版 `onPortChanged` 回调并保留 `authBootstrap` 令牌签发与附属窗口隔离逻辑。
 - **AGY 无头命令行 `v1.5.17+` 原生支持**（`agy_suite.py` · `src/patch_sites.py` · `src/build_ls.py`）
   - `agy_suite.py` 的 `inspect`、`install`、`rollback` 原生识别独立 CLI 安装目录与 `agy(.exe)` 二进制，自动归档小写规范名 `agy.exe.orig_<ver>.bak`、清理已退出的 `.old` 残留句柄并落盘独立回执 `last_cli_install_receipt.json`，替换受阻时支持安全回退复原。
-  - 适配命令行 `v1.5.17` 至 `v1.5.19+` 的 `Site 19`（含 `idleNudger` 架构引起的 `+0xd2` 唤醒状态机跳转及基于 `startMessageWatcherLocked` 调用目标校验的双架构动态兜底）及被编译器内联至八个精确鉴权调用点的 `newRefreshingTokenSource` OAuth 预刷新窗口（`Site 17`，`5m -> 20m`）。
+  - 适配桌面端 `v2.36.0` 四处内联 OAuth 位点及命令行 `v1.5.17` 至 `v1.5.20+` 的 `Site 19`（含 `idleNudger` 架构引起的 `+0xd2` 唤醒状态机跳转及基于 `startMessageWatcherLocked` 调用目标校验的双架构动态兜底）与八个精确鉴权调用点的 `newRefreshingTokenSource` OAuth 预刷新窗口（`Site 17`，`5m -> 20m`）。
 - **二次定位逐字节还原加固与跨页重编码修复**（`src/patch_sites.py` · `tests/test_harness_guardrails.py`）
   - 修正 `x86_64` 下 `Site 16` 已补丁态符号特征回填与 `Site 21` 对 `.(*AgentState).SubagentsAndTasksIdle` 相对调用偏移的二次还原，确保已打补丁二进制二次定位生成的 `before` 字节与原厂文件 `SHA-256` 逐字节一致。
   - 将 macOS `ARM64` 动态 `Site 13` 升级为 `(ADRP, ADD, MOV)` 整体重编码以支持跨 `4KB` 页边界寻址；扩充 `V234AdaptationTests`、`V2351AdaptationTests` 回归单测并全部通过。
