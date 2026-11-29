@@ -1435,6 +1435,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
 
         # Site 19 (ARM64): (*AgentExecutor).transitionFromRunningToIdleOrClosed
         tr_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).transitionFromRunningToIdleOrClosed")), None)
+        mw_start_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked")), None)
         if tr_key:
             tr_off, tr_sz = funcs[tr_key]
             tr_bytes = data[tr_off : tr_off + tr_sz]
@@ -1450,6 +1451,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     bytes.fromhex("e16743392c000014a4144ba9"),
                 ),
             ]
+            matched_arm_tr = False
             for tr_arm_orig, tr_arm_patch in tr_arm_candidates:
                 pos_tr = _find_orig_or_patch(tr_bytes, tr_arm_orig, tr_arm_patch)
                 if pos_tr != -1:
@@ -1461,7 +1463,69 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                             tr_arm_patch,
                         )
                     )
+                    matched_arm_tr = True
                     break
+            if not matched_arm_tr and mw_start_key:
+                mw_start_off = funcs[mw_start_key][0]
+                for arm_prefix_hex, reg_num in (
+                    ("e67340f9c7684039", 7),
+                    ("e67340f9c7484039", 7),
+                    ("e1674339", 1),
+                ):
+                    arm_prefix = bytes.fromhex(arm_prefix_hex)
+                    search_idx = 0
+                    while not matched_arm_tr:
+                        pos_p = tr_bytes.find(arm_prefix, search_idx)
+                        if pos_p == -1 or pos_p + len(arm_prefix) + 8 > len(tr_bytes):
+                            break
+                        search_idx = pos_p + 4
+                        br_off = pos_p + len(arm_prefix)
+                        w_br = struct.unpack_from("<I", tr_bytes, br_off)[0]
+                        delta_words = None
+                        if (w_br & 0xFFFE001F) == (0x36000000 | reg_num):
+                            raw14 = (w_br >> 5) & 0x3FFF
+                            delta_words = raw14 - 0x4000 if (raw14 & 0x2000) else raw14
+                        elif (w_br >> 26) == 0b000101:
+                            raw26 = w_br & 0x03FFFFFF
+                            delta_words = raw26 - 0x04000000 if (raw26 & 0x02000000) else raw26
+                        if delta_words is None or not (0x10 <= delta_words <= 0x100):
+                            continue
+                        tgt_rel = br_off + delta_words * 4
+                        if not (0 <= tgt_rel <= len(tr_bytes) - 4):
+                            continue
+                        has_mw_bl = False
+                        for ci in range(tgt_rel, min(len(tr_bytes) - 3, tgt_rel + 64), 4):
+                            w_call = struct.unpack_from("<I", tr_bytes, ci)[0]
+                            if (w_call >> 26) == 0b100101:
+                                imm26 = w_call & 0x03FFFFFF
+                                s_imm26 = imm26 - 0x04000000 if (imm26 & 0x02000000) else imm26
+                                if (tr_off + ci + s_imm26 * 4) == mw_start_off:
+                                    has_mw_bl = True
+                                    break
+                            # Stop basic-block scan on unconditional B, RET/RETAA/RETAB, BR/BLR, BRK, or UDF
+                            if (
+                                (w_call >> 26) == 0b000101
+                                or (w_call & 0xFFFFFC1F) == 0xD65F0000
+                                or (w_call & 0xFFFFFBFF) == 0xD65F0BFF
+                                or (w_call & 0xFF9FFC1F) == 0xD61F0000
+                                or (w_call & 0xFFE0001F) == 0xD4200000
+                                or (w_call & 0xFFFF0000) == 0x00000000
+                            ):
+                                break
+                        if has_mw_bl:
+                            tail4 = bytes(tr_bytes[br_off + 4 : br_off + 8])
+                            tbz_orig = struct.pack("<I", 0x36000000 | ((delta_words & 0x3FFF) << 5) | reg_num)
+                            b_patch = struct.pack("<I", 0x14000000 | (delta_words & 0x03FFFFFF))
+                            sites.append(
+                                (
+                                    "Site 19 (*AgentExecutor).transitionFromRunningToIdleOrClosed (always recheck inbox)",
+                                    tr_off + pos_p,
+                                    arm_prefix + tbz_orig + tail4,
+                                    arm_prefix + b_patch + tail4,
+                                )
+                            )
+                            matched_arm_tr = True
+                            break
 
         # Site 20 (ARM64): (*AgentExecutor).startMessageWatcherLocked.func2
         mw2_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2")), None)
@@ -1564,16 +1628,27 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
 
     # Site 19 (x64): (*AgentExecutor).transitionFromRunningToIdleOrClosed
     tr_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).transitionFromRunningToIdleOrClosed")), None)
+    mw_start_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked")), None)
     if tr_key:
         tr_off, tr_sz = funcs[tr_key]
         tr_bytes = data[tr_off : tr_off + tr_sz]
         tr_candidates = [
-            # v2.31.0+: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xcb -> jmp +0xcc; nop
+            # v2.36.1+ (idleNudger epilogue): mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xd2 -> jmp +0xd3; nop
+            (
+                bytes.fromhex("4c8b8424d80000004180781a000f1f000f84d2000000"),
+                bytes.fromhex("4c8b8424d80000004180781a000f1f00e9d300000090"),
+            ),
+            # agy CLI v1.5.19+ (idleNudger epilogue): mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xd2 -> jmp +0xd3; nop
+            (
+                bytes.fromhex("4c8b8424d800000041807812000f84d2000000"),
+                bytes.fromhex("4c8b8424d80000004180781200e9d300000090"),
+            ),
+            # v2.31.0-v2.36.0: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xcb -> jmp +0xcc; nop
             (
                 bytes.fromhex("4c8b8424d80000004180781a000f1f000f84cb000000"),
                 bytes.fromhex("4c8b8424d80000004180781a000f1f00e9cc00000090"),
             ),
-            # agy CLI v1.5.17+: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xcb -> jmp +0xcc; nop
+            # agy CLI v1.5.17-v1.5.18: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xcb -> jmp +0xcc; nop
             (
                 bytes.fromhex("4c8b8424d800000041807812000f84cb000000"),
                 bytes.fromhex("4c8b8424d80000004180781200e9cc00000090"),
@@ -1594,6 +1669,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 bytes.fromhex("440fb68424c90000004584c0e9cd00000090"),
             ),
         ]
+        matched_x64_tr = False
         for tr_orig, tr_patch in tr_candidates:
             pos_tr = _find_orig_or_patch(tr_bytes, tr_orig, tr_patch)
             if pos_tr != -1:
@@ -1603,7 +1679,87 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     tr_orig,
                     tr_patch,
                 ))
+                matched_x64_tr = True
                 break
+        if not matched_x64_tr and mw_start_key:
+            mw_start_off = funcs[mw_start_key][0]
+            tgt_prologues = (
+                bytes.fromhex("4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
+                bytes.fromhex("4180781000740431f6eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+            )
+            nop_encodings = (
+                bytes.fromhex("660f1f840000000000"),
+                bytes.fromhex("0f1f840000000000"),
+                bytes.fromhex("0f1f8000000000"),
+                bytes.fromhex("660f1f440000"),
+                bytes.fromhex("0f1f440000"),
+                bytes.fromhex("660f1f00"),
+                bytes.fromhex("0f1f4000"),
+                bytes.fromhex("0f1f00"),
+                bytes.fromhex("6690"),
+                bytes.fromhex("90"),
+            )
+
+            def _skip_x64_nops(buf: bytes, start: int, max_bytes: int = 9) -> int:
+                cur = start
+                limit = min(len(buf), start + max_bytes)
+                while cur < limit:
+                    step = 0
+                    for enc in nop_encodings:
+                        if cur + len(enc) <= limit and buf[cur : cur + len(enc)] == enc:
+                            step = len(enc)
+                            break
+                    if step == 0:
+                        break
+                    cur += step
+                return cur
+
+            for base_prefix_hex in (
+                "4c8b8424d80000004180781a00",
+                "4c8b8424d80000004180781200",
+            ):
+                base_prefix = bytes.fromhex(base_prefix_hex)
+                search_idx = 0
+                while not matched_x64_tr:
+                    pos_p = tr_bytes.find(base_prefix, search_idx)
+                    if pos_p == -1 or pos_p + len(base_prefix) + 6 > len(tr_bytes):
+                        break
+                    search_idx = pos_p + 1
+                    j_pos = _skip_x64_nops(tr_bytes, pos_p + len(base_prefix))
+                    if j_pos + 6 > len(tr_bytes):
+                        continue
+                    x64_prefix = bytes(tr_bytes[pos_p:j_pos])
+                    disp32 = None
+                    if tr_bytes[j_pos : j_pos + 2] == b"\x0f\x84":
+                        disp32 = struct.unpack_from("<i", tr_bytes, j_pos + 2)[0]
+                    elif tr_bytes[j_pos] == 0xE9 and tr_bytes[j_pos + 5] == 0x90:
+                        disp32 = struct.unpack_from("<i", tr_bytes, j_pos + 1)[0] - 1
+                    if disp32 is None or not (0x40 <= disp32 <= 0x200):
+                        continue
+                    tgt_rel = j_pos + 6 + disp32
+                    if not (0 <= tgt_rel <= len(tr_bytes) - 44):
+                        continue
+                    has_mw_call = False
+                    for tgt_pro in tgt_prologues:
+                        if tr_bytes[tgt_rel : tgt_rel + len(tgt_pro)] != tgt_pro:
+                            continue
+                        ci = _skip_x64_nops(tr_bytes, tgt_rel + len(tgt_pro))
+                        if ci + 5 <= len(tr_bytes) and tr_bytes[ci] == 0xE8:
+                            c_disp = struct.unpack_from("<i", tr_bytes, ci + 1)[0]
+                            if (tr_off + ci + 5 + c_disp) == mw_start_off:
+                                has_mw_call = True
+                                break
+                    if has_mw_call:
+                        dyn_orig = x64_prefix + b"\x0f\x84" + struct.pack("<i", disp32)
+                        dyn_patch = x64_prefix + b"\xe9" + struct.pack("<i", disp32 + 1) + b"\x90"
+                        sites.append((
+                            "AgentExecutor.transitionFromRunningToIdleOrClosed (always restart message watcher on Idle)",
+                            tr_off + pos_p,
+                            dyn_orig,
+                            dyn_patch,
+                        ))
+                        matched_x64_tr = True
+                        break
 
     # Site 20 (x64): (*AgentExecutor).startMessageWatcherLocked.func2
     mw2_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2")), None)

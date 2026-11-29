@@ -1628,6 +1628,110 @@ class V2351AdaptationTests(unittest.TestCase):
             self.assertIsNone(resolved["asar_path"])
             self.assertEqual(resolved["ls_path"], (cli_root / "bin" / "agy.exe").resolve())
 
+        # 7. CLI v1.5.19+ Site 19 (0xd2 -> 0xd3) & call-graph verified dynamic fallback (x64 & ARM64)
+        tr_1519_orig = bytes.fromhex("4c8b8424d800000041807812000f84d2000000")
+        tr_1519_patch = bytes.fromhex("4c8b8424d80000004180781200e9d300000090")
+        for tr_v in (tr_1519_orig, tr_1519_patch):
+            s19_res = patch_sites.locate_bg_task_timeout_sites(b"\x00" * 32 + tr_v, {tr_sym: (32, len(tr_v))})
+            self.assertEqual(len(s19_res), 1)
+            self.assertEqual(s19_res[0][1:], (32, tr_1519_orig, tr_1519_patch))
+
+        # Dynamic x64 fallback with custom displacement 0xd9 targeting startMessageWatcherLocked (+ MOVABS E8 decoy rejected)
+        mw_start_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked"
+        dyn_prefix = bytes.fromhex("4c8b8424d80000004180781a000f1f00")
+        tgt_prologue = bytes.fromhex("4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000")
+        dyn_disp = 0xD9
+        tr_fn_off = 0x100
+        mw_fn_off = 0x50
+        # Decoy at +0x10 jumps to +0x86 where a MOVABS rax, imm64 embeds fake E8 disp32 followed by RET
+        tr_dyn_buf = bytearray(b"\x90" * 0x260)
+        decoy_seq = dyn_prefix + b"\x0f\x84" + struct.pack("<i", 0x60)
+        tr_dyn_buf[0x10 : 0x10 + len(decoy_seq)] = decoy_seq
+        fake_e8_pos = 0x86 + 2
+        fake_rel = mw_fn_off - (tr_fn_off + fake_e8_pos + 5)
+        movabs_decoy = b"\x48\xb8\xe8" + struct.pack("<i", fake_rel) + b"\x90\x90\x90\xc3"
+        tr_dyn_buf[0x86 : 0x86 + len(movabs_decoy)] = movabs_decoy
+        # Verify decoy alone produces 0 matches
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(
+                bytes(b"\x00" * tr_fn_off + tr_dyn_buf),
+                {mw_start_sym: (mw_fn_off, 32), tr_sym: (tr_fn_off, len(tr_dyn_buf))},
+            ),
+            [],
+        )
+        # Real at +0x100 jumps to +0x1EF with exact argument-setup prologue + multi-NOP (90 90) + CALL mw_start_sym
+        real_orig = dyn_prefix + b"\x0f\x84" + struct.pack("<i", dyn_disp)
+        real_patch = dyn_prefix + b"\xe9" + struct.pack("<i", dyn_disp + 1) + b"\x90"
+        tr_dyn_buf[0x100 : 0x100 + len(real_orig)] = real_orig
+        tgt_off_in_fn = 0x100 + len(dyn_prefix) + 6 + dyn_disp
+        tr_dyn_buf[tgt_off_in_fn : tgt_off_in_fn + len(tgt_prologue)] = tgt_prologue
+        call_off_in_fn = tgt_off_in_fn + len(tgt_prologue) + 2
+        tr_dyn_buf[call_off_in_fn - 2 : call_off_in_fn] = b"\x90\x90"
+        call_rel = mw_fn_off - (tr_fn_off + call_off_in_fn + 5)
+        tr_dyn_buf[call_off_in_fn : call_off_in_fn + 5] = b"\xe8" + struct.pack("<i", call_rel)
+        dyn_img = bytearray(b"\x00" * tr_fn_off) + tr_dyn_buf
+        dyn_funcs = {mw_start_sym: (mw_fn_off, 32), tr_sym: (tr_fn_off, len(tr_dyn_buf))}
+        dyn_p1 = patch_sites.locate_bg_task_timeout_sites(bytes(dyn_img), dyn_funcs)
+        self.assertEqual(len(dyn_p1), 1)
+        self.assertEqual(dyn_p1[0][1:], (tr_fn_off + 0x100, real_orig, real_patch))
+        dyn_img[dyn_p1[0][1] : dyn_p1[0][1] + len(real_patch)] = real_patch
+        dyn_p2 = patch_sites.locate_bg_task_timeout_sites(bytes(dyn_img), dyn_funcs)
+        self.assertEqual(dyn_p2, dyn_p1)
+
+        # Dynamic ARM64 fallback with custom delta_words = 0x32 targeting BL startMessageWatcherLocked (+ RET/RETAA/UDF decoys rejected)
+        arm_hdr = b"\xcf\xfa\xed\xfe" + b"\x00" * 12 + struct.pack("<I", 0) + b"\x00" * (0x100 - 20)
+        arm_tr_buf = bytearray(b"\x1f\x20\x03\xd5" * 0x80)
+        arm_prefix = bytes.fromhex("e67340f9c7684039")
+        arm_delta = 0x32
+        arm_tbz = struct.pack("<I", 0x36000000 | ((arm_delta & 0x3FFF) << 5) | 7)
+        arm_b = struct.pack("<I", 0x14000000 | (arm_delta & 0x03FFFFFF))
+        arm_tail = bytes.fromhex("a4144ba9")
+        arm_tr_buf[0x20 : 0x20 + 16] = arm_prefix + arm_tbz + arm_tail
+        arm_tgt = 0x20 + 8 + arm_delta * 4
+        bl_pos = arm_tgt + 16
+        bl_words = (0x40 - (0x100 + bl_pos)) // 4
+        arm_tr_buf[bl_pos : bl_pos + 4] = struct.pack("<I", 0x94000000 | (bl_words & 0x03FFFFFF))
+        arm_funcs = {mw_start_sym: (0x40, 32), tr_sym: (0x100, len(arm_tr_buf))}
+        for term_word in (0xD65F03C0, 0xD65F0BFF, 0xD65F0FFF, 0x00000001):
+            arm_tr_buf[arm_tgt : arm_tgt + 4] = struct.pack("<I", term_word)
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(arm_hdr + arm_tr_buf), arm_funcs), [])
+        # Restore NOP at arm_tgt -> reachable BL succeeds & round-trips
+        arm_tr_buf[arm_tgt : arm_tgt + 4] = b"\x1f\x20\x03\xd5"
+        arm_img = bytearray(arm_hdr) + arm_tr_buf
+        arm_p1 = patch_sites.locate_bg_task_timeout_sites(bytes(arm_img), arm_funcs)
+        self.assertEqual(len(arm_p1), 1)
+        self.assertEqual(arm_p1[0][1:], (0x120, arm_prefix + arm_tbz + arm_tail, arm_prefix + arm_b + arm_tail))
+        arm_img[0x120 : 0x120 + 16] = arm_prefix + arm_b + arm_tail
+        arm_p2 = patch_sites.locate_bg_task_timeout_sites(bytes(arm_img), arm_funcs)
+        self.assertEqual(arm_p2, arm_p1)
+
+        # 8. cleanup_stale_cli_artifacts preserves unrelated files, non-ASCII suffixes, and live-PID staging files
+        import os
+
+        with tempfile.TemporaryDirectory() as td2:
+            bin_d = Path(td2)
+            cli_bin = bin_d / "agy.EXE"
+            cli_bin.write_bytes(b"MZ")
+            unrelated = bin_d / "other.tmp.notes"
+            unrelated.write_text("keep", encoding="utf-8")
+            unicode_sup = bin_d / "agy.exe.tmp.\u00b2"
+            unicode_sup.write_bytes(b"keep-unicode")
+            unicode_zero = bin_d / "agy.exe.tmp.\uff10"
+            unicode_zero.write_bytes(b"keep-fullwidth")
+            live_tmp = bin_d / f"agy.EXE.tmp.{os.getpid()}"
+            live_tmp.write_bytes(b"in-flight")
+            dead_tmp = bin_d / "agy.EXE.tmp.99999999"
+            dead_tmp.write_bytes(b"stale")
+            dead_old = bin_d / "agy.exe.old.99999999"
+            dead_old.write_bytes(b"stale-old")
+            agy_suite.cleanup_stale_cli_artifacts([cli_bin])
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(unicode_sup.exists())
+            self.assertTrue(unicode_zero.exists())
+            self.assertTrue(live_tmp.exists())
+            self.assertFalse(dead_tmp.exists())
+            self.assertFalse(dead_old.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
