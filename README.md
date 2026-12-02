@@ -1,6 +1,6 @@
 # Antigravity Enhance Suite `v3.6.7`
 
-一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` / `v2.25.0` / `v2.26.0` / `v2.27.0` / `v2.28.x` / `v2.29.0` / `v2.30.0` / `v2.31.0` / `v2.31.1` / `v2.31.2` / `v2.32.1` / `v2.32.2` / `v2.33.0` / `v2.34.0` / `v2.35.1` / `v2.35.2` / `v2.36.0+` 及命令行 `v1.5.17` / `v1.5.18` / `v1.5.19` / `v1.5.20+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.29.0+` 原生上下文与配额指示器汉化联动、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护、防退化 Harness 三大工程护栏与深度专业中文汉化套件。
+一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` / `v2.25.0` / `v2.26.0` / `v2.27.0` / `v2.28.x` / `v2.29.0` / `v2.30.0` / `v2.31.0` / `v2.31.1` / `v2.31.2` / `v2.32.1` / `v2.32.2` / `v2.33.0` / `v2.34.0` / `v2.35.1` / `v2.35.2` / `v2.36.0` / `v2.37.0+` 及命令行 `v1.5.17` / `v1.5.18` / `v1.5.19` / `v1.5.20` / `v1.5.21+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.29.0+` 原生上下文与配额指示器汉化联动、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护、防退化 Harness 三大工程护栏与深度专业中文汉化套件。
 
 > 版本演进与更新详情请参阅 [CHANGELOG.md](./CHANGELOG.md) 或仓库 [Releases](https://github.com/superIEN/antigravity-enhance-suite/releases) 页面。
 
@@ -16,21 +16,21 @@
 | **[`optional/hud-thinking-stream`](https://github.com/superIEN/antigravity-enhance-suite/tree/optional/hud-thinking-stream)** | **可选增强演进主分支**<br>供贡献者针对「思考流同传与快慢双层 Mission HUD」提交后续修订 PR 并经维护者审阅合入 | 作为实验性 UI 增强组件的独立演进靶标分支（PR 基底分支） | [PR #4](https://github.com/superIEN/antigravity-enhance-suite/pull/4) · [《PR #4 综合技术审核报告》](./docs/reviews/PR4_v3.5.0_Review_Report.md) |
 | **[`optional/pr4-v3.5.0-hud-thinking`](https://github.com/superIEN/antigravity-enhance-suite/tree/optional/pr4-v3.5.0-hud-thinking)** | **PR #4 (`v3.5.0`) 完整代码快照分支**<br>供希望立即体验「思考过程流式实时中译 + 自动展开/折叠 + 快慢双层防走偏看板」的使用者直接拉取或附加合并 | 在 `main` (`v3.4.0`) 基础上完整附加 `@sorry-makerT-T` 提交的 `v3.5.0` 思考流实时中文同传、快慢双层 Mission HUD 与设置面板双开关（ Commit `fd84bc1`） | [《PR #4 (`v3.5.0`) 综合技术审核报告》](./docs/reviews/PR4_v3.5.0_Review_Report.md) |
 
-### 拉取与选装方式
+### 拉取选装方式
 
-#### 方式 A：仅拉取 `main` 核心稳定主线（默认推荐，零额外负担）
+#### 仅拉取 `main` 核心稳定主线（默认推荐，零额外负担）
 ```bash
 git clone -b main https://github.com/superIEN/antigravity-enhance-suite.git
 cd antigravity-enhance-suite
 python3 agy_suite.py install --hot-inject
 ```
 
-#### 方式 B：在 `main` 基础上附加拉取「思考流实时中译与快慢双层 HUD」可选分支
+#### 在 `main` 基础上附加拉取「思考流实时中译与快慢双层 HUD」可选分支
 ```bash
-# 1) 直接克隆可选快照分支：
+# 1) 直接克隆可选快照分支
 git clone -b optional/pr4-v3.5.0-hud-thinking https://github.com/superIEN/antigravity-enhance-suite.git
 
-# 2) 或者在已有 main 分支工作区上按需附加 Cherry-Pick / Merge 这一段功能：
+# 2) 或者在已有 main 分支工作区上按需附加 Cherry-Pick / Merge 这一段功能
 git fetch origin optional/pr4-v3.5.0-hud-thinking
 git cherry-pick fd84bc17fb6ea0085d5981955d691f124c0886f5
 python3 agy_suite.py install --hot-inject
@@ -65,7 +65,7 @@ python3 agy_suite.py install --hot-inject
 3. **深度专业中文汉化、集合差分看门狗与媒体预算守护（`src/agy-enhance-loader.js` & `src/compress_tempmedia.py`）**
    - **按 ID 集合差分（Set-Diff）+ 双源 1:1 归一的响应式唤醒看门狗**：精确捕获同数量任务替换（`{bg-a, bg-b} -> {bg-b, bg-c}`），折叠 `backgroundTasksUpdate`/`pendingAgentMessagesUpdate` 与 `globalThis.__asu` 稀疏补丁，将 Provider 行与运行中 `invokeSubagent` 步骤 1:1 归一为 `step:N`，并在 Mission HUD 顶栏右侧提供 `#m-wd`（`后台 N` / `等待接管` / `已接管`）实时状态胶囊。
    - **`WeakMap` React Fiber 缓存（含空值命中）与 250ms HUD 合并节流**。
-   - **输入框顶部任务条 1M 上下文护航条（`#agy-ctx-guard`，方案三默认，零底栏占位）**：收在输入框上方 Mission HUD 顶栏右上角，实时展示 `已用K / 上限K · 压N`（50 万起琥珀色、65 万起朱红色）与防误发 **「存档换窗」** 按钮——点击仅往空输入框填入结构化交接话术（绝不自动发送、绝不覆盖已有草稿、中文输入法组字期静默、绝不误折叠任务条），富文本/草稿冲突时自动安全退回剪贴板；纯问答无任务阶段时亦保持顶栏紧凑可见。
+   - **输入框顶部任务条 1M 上下文护航条（`#agy-ctx-guard`，方案三默认，零底栏占位）**：收在输入框上方 Mission HUD 顶栏右上角，实时展示 `已用K / 上限K · 压N`（50 万起琥珀色、65 万起朱红色）与防误发 **「存档换窗」** 按钮，点击仅往空输入框填入结构化交接话术（绝不自动发送、绝不覆盖已有草稿、中文输入法组字期静默、绝不误折叠任务条），富文本/草稿冲突时自动安全退回剪贴板；纯问答无任务阶段时亦保持顶栏紧凑可见。
    - **原生宽度零覆盖**：尊重官方对话与阅读宽度布局，全面移除旧版宽屏 CSS 覆写。
    - **`983,040` 上下文计量环（`#agy-ctx-ring-pill`）、思考流单句定性摘要（含 `nextToolDesc` 推导）与 `<subagent_message>` 裸标签净化**。
    - **会话媒体库 `18 MB` Base64 二阶段自适应预算压缩器（`src/compress_tempmedia.py`）**：基于 `_bak_orig` 无损备份执行自适应重编码，带 `fcntl.flock` 目录锁、白底 Alpha 合成、EXIF 旋转校正与非图视频媒体诚实核算。

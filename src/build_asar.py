@@ -222,6 +222,19 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });"""
 
+    old_overlay_v237 = old_overlay_v235.replace(
+        "        // Windows and Linux windows both get a native caption-button overlay\n"
+        "        // (see createWindow in utils.ts), so keep them in sync; macOS has none.\n"
+        "        // A window whose page draws its own buttons (Insiders by default, or\n"
+        "        // --custom-window-controls) has no overlay to update (Electron would\n"
+        "        // throw), so do nothing for it. Asked per window, not per app: SSH\n"
+        "        // windows keep the native buttons (see createWindow), so update theirs.",
+        "        // Only SSH windows on Windows and Linux have a native caption-button\n"
+        "        // overlay to keep in sync (see createWindow in utils.ts). macOS has\n"
+        "        // none, and a window whose page draws its own buttons (every local\n"
+        "        // Windows and Linux window) has none to update (Electron would throw).",
+    )
+
     old_overlay_v234 = """    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (event, options) => {
         // The sender's own window: each window has its own overlay, and a theme
         // change reaches every window's renderer, focused or not.
@@ -516,6 +529,8 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });"""
 
+    if old_overlay_v237 in code:
+        return code.replace(old_overlay_v237, new_overlay, 1)
     if old_overlay_v235 in code:
         return code.replace(old_overlay_v235, new_overlay, 1)
     if old_overlay_v234 in code:

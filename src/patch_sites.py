@@ -1584,41 +1584,82 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
     if wib_key:
         wib_off, wib_sz = funcs[wib_key]
         wib_bytes = data[wib_off : wib_off + wib_sz]
-        wib_orig_v228 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e2800740c31d2bb01000000e98d000000"
+        wib_tail_v228 = bytes.fromhex(
+            "488b59088403488b31807e2800740c31d2bb01000000e98d000000"
             "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
             "4885d27f0931d2bb01000000eb5b4889d0"
         )
-        wib_orig_v230 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e5000740c31d2bb01000000e98d000000"
+        wib_tail_v230 = bytes.fromhex(
+            "488b59088403488b31807e5000740c31d2bb01000000e98d000000"
             "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
             "4885d27f0931d2bb01000000eb5b4889d0"
         )
-        wib_orig_v231 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e4800740c31d2bb01000000e98d000000"
+        wib_tail_v231 = bytes.fromhex(
+            "488b59088403488b31807e4800740c31d2bb01000000e98d000000"
             "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
             "4885d27f0931d2bb01000000eb5b4889d0"
         )
-        wib_patch = bytes.fromhex(
-            "488b8c2420020000488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
+        wib_tail_patch = bytes.fromhex(
+            "488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
             "488953384869c200ca9a3beb27" + ("90" * 39)
         )
-        if wib_orig_v231 in wib_bytes:
-            wib_orig = wib_orig_v231
-        elif wib_orig_v230 in wib_bytes:
-            wib_orig = wib_orig_v230
-        elif wib_orig_v228 in wib_bytes:
-            wib_orig = wib_orig_v228
-        elif any(k.endswith(".GatewayModelDetails") or k.endswith(".(*AgentState).SubagentsAndTasksIdle") for k in funcs):
-            wib_orig = wib_orig_v231
+        if any(k.endswith(".GatewayModelDetails") or k.endswith(".(*AgentState).SubagentsAndTasksIdle") for k in funcs):
+            default_wib_tail_orig = wib_tail_v231
         elif any(k.endswith("/media.smallerAsJPEG") for k in funcs):
-            wib_orig = wib_orig_v230
+            default_wib_tail_orig = wib_tail_v230
         else:
-            wib_orig = wib_orig_v228
-        pos_wib = wib_bytes.find(wib_orig)
-        if pos_wib == -1:
-            pos_wib = wib_bytes.find(wib_patch)
-        if pos_wib != -1:
+            default_wib_tail_orig = wib_tail_v228
+
+        wib_hits = []
+        mov_rcx_rsp_prefix = b"\x48\x8b\x8c\x24"
+        if "time.NewTimer" in funcs:
+            new_timer_off = funcs["time.NewTimer"][0]
+            scan_idx = 0
+            while True:
+                p_idx = wib_bytes.find(mov_rcx_rsp_prefix, scan_idx)
+                if p_idx == -1 or p_idx + 176 > len(wib_bytes):
+                    break
+                scan_idx = p_idx + 1
+                disp_val = struct.unpack_from("<I", wib_bytes, p_idx + 4)[0]
+                if not (0x80 <= disp_val <= 0x1000) or (disp_val & 0x7) != 0:
+                    continue
+                tail80 = bytes(wib_bytes[p_idx + 8 : p_idx + 88])
+                matched_orig_tail = None
+                if tail80 in (wib_tail_v231, wib_tail_v230, wib_tail_v228):
+                    matched_orig_tail = tail80
+                elif tail80 == wib_tail_patch:
+                    matched_orig_tail = default_wib_tail_orig
+                if matched_orig_tail is None:
+                    continue
+                if wib_bytes[p_idx + 88] != 0xE8:
+                    continue
+                call_rel = struct.unpack_from("<i", wib_bytes, p_idx + 89)[0]
+                if (wib_off + p_idx + 88 + 5 + call_rel) != new_timer_off:
+                    continue
+                if bytes(wib_bytes[p_idx + 169 : p_idx + 176]) != b"\x31\xd2\xbb\x01\x00\x00\x00":
+                    continue
+                head8 = bytes(wib_bytes[p_idx : p_idx + 8])
+                wib_hits.append((p_idx, head8 + matched_orig_tail, head8 + wib_tail_patch))
+        else:
+            # Synthetic unit-test buffers omitting time.NewTimer: collect all unpatched & patched static hits and require uniqueness
+            for stack_disp_hex in ("28020000", "20020000"):
+                head8 = bytes.fromhex(f"488b8c24{stack_disp_hex}")
+                for cand_tail, orig_tail in (
+                    (wib_tail_v231, wib_tail_v231),
+                    (wib_tail_v230, wib_tail_v230),
+                    (wib_tail_v228, wib_tail_v228),
+                    (wib_tail_patch, default_wib_tail_orig),
+                ):
+                    seq = head8 + cand_tail
+                    s_idx = 0
+                    while True:
+                        p_idx = wib_bytes.find(seq, s_idx)
+                        if p_idx == -1:
+                            break
+                        s_idx = p_idx + 1
+                        wib_hits.append((p_idx, head8 + orig_tail, head8 + wib_tail_patch))
+        if len(wib_hits) == 1:
+            pos_wib, wib_orig, wib_patch = wib_hits[0]
             sites.append((
                 "runningCommand.waitInBackground (v2.28.0 non-daemon 60s default timeout wakeup)",
                 wib_off + pos_wib,

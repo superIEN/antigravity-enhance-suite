@@ -1732,6 +1732,113 @@ class V2351AdaptationTests(unittest.TestCase):
             self.assertFalse(dead_tmp.exists())
             self.assertFalse(dead_old.exists())
 
+        # 9. Desktop v2.37.0 ipcHandlers.js overlay anchor & CLI v1.5.21 Site 16 ([rsp+0x228] + dynamic stack-slot fallback)
+        from src import build_asar
+
+        ipc_v237_snippet = """    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (event, options) => {
+        // The sender's own window: each window has its own overlay, and a theme
+        // change reaches every window's renderer, focused or not.
+        const win = windowForSender(event?.sender);
+        // Only SSH windows on Windows and Linux have a native caption-button
+        // overlay to keep in sync (see createWindow in utils.ts). macOS has
+        // none, and a window whose page draws its own buttons (every local
+        // Windows and Linux window) has none to update (Electron would throw).
+        if (win && !(0, utils_1.isMacOS)() && !(0, utils_1.hasCustomWindowControls)(win)) {
+            // Omit a missing height: Electron keeps the fields it isn't given, so
+            // a colors-only update must not reset a taller titlebar's buttons.
+            // The key is left out rather than set to `undefined`: Electron checks
+            // whether each field is present, and today an `undefined` one is only
+            // skipped because converting it to an int fails quietly.
+            const height = (0, windowState_1.titleBarOverlayHeight)(options.height);
+            win.setTitleBarOverlay({
+                color: options.color,
+                symbolColor: options.symbolColor,
+                ...(height !== undefined ? { height } : {}),
+            });
+        }
+    });"""
+        patched_ipc_v237 = build_asar.patch_ipc_handlers_js(ipc_v237_snippet)
+        self.assertIn("agy:get-preferences", patched_ipc_v237)
+        self.assertIn("hasCustomWindowControls", patched_ipc_v237)
+
+        wib_tail_v231 = wib_orig_v231[8:]
+        wib_tail_patch = bytes.fromhex(
+            "488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
+            "488953384869c200ca9a3beb27" + ("90" * 39)
+        )
+        # Static 0x228 round-trip (CLI v1.5.21)
+        wib_228_orig = bytes.fromhex("488b8c2428020000") + wib_tail_v231
+        wib_228_patch = bytes.fromhex("488b8c2428020000") + wib_tail_patch
+        img_228 = bytearray(b"\x90" * 240)
+        img_228[64 : 64 + len(wib_228_orig)] = wib_228_orig
+        funcs_228 = {gw_sym: (32, 16), wib_sym: (64, len(wib_228_orig))}
+        p1_228 = patch_sites.locate_bg_task_timeout_sites(bytes(img_228), funcs_228)
+        self.assertEqual(len(p1_228), 1)
+        self.assertEqual(p1_228[0][1:], (64, wib_228_orig, wib_228_patch))
+        img_228[64 : 64 + len(wib_228_patch)] = wib_228_patch
+        p2_228 = patch_sites.locate_bg_task_timeout_sites(bytes(img_228), funcs_228)
+        self.assertEqual(p2_228, p1_228)
+
+        # Dynamic stack-slot fallback (e.g. [rsp+0x238]) with CALL time.NewTimer (+88), join-target (+169), static-decoy & uniqueness verification
+        wib_fn_off = 0x100
+        nt_fn_off = 0x40
+        wib_238_head = bytes.fromhex("488b8c2438020000")
+        wib_238_orig = wib_238_head + wib_tail_v231
+        wib_238_patch = wib_238_head + wib_tail_patch
+        # Place a contextless static 0x228 decoy at +0x10 and the candidate 0x238 block at +0x120
+        wib_dyn_buf = bytearray(b"\x90" * 0x240)
+        wib_dyn_buf[0x10 : 0x10 + 88] = wib_228_orig
+        cand_pos = 0x120
+        wib_dyn_buf[cand_pos : cand_pos + 88] = wib_238_orig
+        dyn_wib_funcs = {"time.NewTimer": (nt_fn_off, 16), gw_sym: (0x60, 16), wib_sym: (wib_fn_off, len(wib_dyn_buf))}
+        # Negative A: non-CALL opcode (NOP) at +88 -> rejected
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            [],
+        )
+        # Negative B: valid join at +169, but E8 CALL at +88 points to wrong callee (0x60 instead of nt_fn_off) -> rejected
+        call_off_wib = cand_pos + 88
+        wrong_rel = 0x60 - (wib_fn_off + call_off_wib + 5)
+        wib_dyn_buf[call_off_wib : call_off_wib + 5] = b"\xe8" + struct.pack("<i", wrong_rel)
+        wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            [],
+        )
+        # Negative C: valid E8 CALL time.NewTimer at +88, but corrupted join bytes at +169 -> rejected
+        call_rel_nt = nt_fn_off - (wib_fn_off + call_off_wib + 5)
+        wib_dyn_buf[call_off_wib : call_off_wib + 5] = b"\xe8" + struct.pack("<i", call_rel_nt)
+        wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x90" * 7
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            [],
+        )
+        # Restore valid join at +169 -> contextless static 0x228 decoy at +0x10 is ignored and valid 0x238 at +0x120 matches & round-trips
+        wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+        dyn_wib_img = bytearray(b"\x00" * wib_fn_off) + wib_dyn_buf
+        p1_238 = patch_sites.locate_bg_task_timeout_sites(bytes(dyn_wib_img), dyn_wib_funcs)
+        self.assertEqual(len(p1_238), 1)
+        self.assertEqual(p1_238[0][1:], (wib_fn_off + cand_pos, wib_238_orig, wib_238_patch))
+        dyn_wib_img[wib_fn_off + cand_pos : wib_fn_off + cand_pos + 88] = wib_238_patch
+        p2_238 = patch_sites.locate_bg_task_timeout_sites(bytes(dyn_wib_img), dyn_wib_funcs)
+        self.assertEqual(p2_238, p1_238)
+
+        # Negative D: duplicate valid candidates (both with time.NewTimer and in minimal synthetic mode) are rejected
+        dup_call_0 = 0x10 + 88
+        wib_dyn_buf[dup_call_0 : dup_call_0 + 5] = b"\xe8" + struct.pack("<i", nt_fn_off - (wib_fn_off + dup_call_0 + 5))
+        wib_dyn_buf[0x10 + 169 : 0x10 + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            [],
+        )
+        dup_static = bytearray(b"\x90" * 320)
+        dup_static[32 : 32 + 88] = wib_228_orig
+        dup_static[160 : 160 + 88] = wib_228_patch
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(dup_static), {gw_sym: (8, 16), wib_sym: (32, 260)}),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
