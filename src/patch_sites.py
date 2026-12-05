@@ -1317,36 +1317,78 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 "4885f67f314885db0f8499000000807b68000f858f000000be3c000000"
                 "4889b42480000000eb0f909090909090909090909090909090"
             )
-            pos_rtl = rtl_bytes.find(rtl_orig)
-            if pos_rtl == -1:
-                pos_rtl = rtl_bytes.find(rtl_patch)
-            if pos_rtl != -1:
-                sites.append((
+            # v2.26.0-v2.37.0: 57-byte block (rcx=timeoutSec at [rsp+0x80], rdx=cmdSpec, no-timeout join at +157)
+            rtl26_orig = bytes.fromhex(
+                "4885c90f8494000000488b9c2460020000488b334885f67475"
+                "488bb6980000004885f67464803e00750f4885d2be00000000bf01000000eb71"
+            )
+            rtl26_patch = bytes.fromhex(
+                "4885c97f344885d20f848f000000807a68000f8585000000b93c000000"
+                "48898c2480000000eb12909090909090909090909090909090909090"
+            )
+            # v2.38.0+: 69-byte block (near jz/jmp around r10..r13 reload; rcx=timeoutSec at [rsp+0x80], rdx=cmdSpec, IsDaemon at +0x68, no-timeout join at +203)
+            rtl238_orig = bytes.fromhex(
+                "4885c90f84c2000000488b9c2488030000488b334885f60f849e000000"
+                "488bb6980000004885f60f8489000000803e007513"
+                "4885d2be0000000041b801000000e994000000"
+            )
+            rtl238_patch = bytes.fromhex(
+                "4885c97f404885d20f84bd000000807a68000f85b3000000b93c000000"
+                "48898c2480000000eb1e" + ("90" * 30)
+            )
+            rtl_specs = (
+                (
+                    "RunCommandHandler.runTaskListeners (v2.38.0+ non-daemon 60s default timeout wakeup)",
+                    rtl238_orig,
+                    rtl238_patch,
+                    bytes.fromhex("4869c100ca9a3be8"),
+                    203,
+                    bytes.fromhex("4885d2be0000000041b801000000"),
+                ),
+                (
+                    "RunCommandHandler.runTaskListeners (v2.26.0 non-daemon 60s default timeout wakeup)",
+                    rtl26_orig,
+                    rtl26_patch,
+                    bytes.fromhex("4869c100ca9a3be8"),
+                    157,
+                    bytes.fromhex("4885d2be00000000bf01000000"),
+                ),
+                (
                     "RunCommandHandler.runTaskListeners (non-daemon 60s default timeout wakeup)",
-                    rtl_off + pos_rtl,
                     rtl_orig,
                     rtl_patch,
-                ))
-            else:
-                # v2.26.0: 57-byte block (rcx=timeoutSec, rdx=cmdSpec)
-                rtl26_orig = bytes.fromhex(
-                    "4885c90f8494000000488b9c2460020000488b334885f67475"
-                    "488bb6980000004885f67464803e00750f4885d2be00000000bf01000000eb71"
-                )
-                rtl26_patch = bytes.fromhex(
-                    "4885c97f344885d20f848f000000807a68000f8585000000b93c000000"
-                    "48898c2480000000eb12909090909090909090909090909090909090"
-                )
-                pos_rtl26 = rtl_bytes.find(rtl26_orig)
-                if pos_rtl26 == -1:
-                    pos_rtl26 = rtl_bytes.find(rtl26_patch)
-                if pos_rtl26 != -1:
-                    sites.append((
-                        "RunCommandHandler.runTaskListeners (v2.26.0 non-daemon 60s default timeout wakeup)",
-                        rtl_off + pos_rtl26,
-                        rtl26_orig,
-                        rtl26_patch,
-                    ))
+                    bytes.fromhex("895424744869c600ca9a3be8"),
+                    167,
+                    bytes.fromhex("4885dbbf0000000041b800000000"),
+                ),
+            )
+            if "time.NewTimer" in funcs:
+                new_timer_off = funcs["time.NewTimer"][0]
+                rtl_hits = []
+                for label, cand_orig, cand_patch, timer_prefix, join_off, join_bytes in rtl_specs:
+                    blk_len = len(cand_orig)
+                    tp_len = len(timer_prefix)
+                    for seq in (cand_orig, cand_patch):
+                        s_idx = 0
+                        while True:
+                            p_idx = rtl_bytes.find(seq, s_idx)
+                            if p_idx == -1:
+                                break
+                            s_idx = p_idx + 1
+                            if p_idx + blk_len + tp_len + 4 > len(rtl_bytes):
+                                continue
+                            if bytes(rtl_bytes[p_idx + blk_len : p_idx + blk_len + tp_len]) != timer_prefix:
+                                continue
+                            call_rel = struct.unpack_from("<i", rtl_bytes, p_idx + blk_len + tp_len)[0]
+                            if (rtl_off + p_idx + blk_len + tp_len + 4 + call_rel) != new_timer_off:
+                                continue
+                            if p_idx + join_off + len(join_bytes) > len(rtl_bytes):
+                                continue
+                            if bytes(rtl_bytes[p_idx + join_off : p_idx + join_off + len(join_bytes)]) != join_bytes:
+                                continue
+                            rtl_hits.append((label, rtl_off + p_idx, cand_orig, cand_patch))
+                if len(rtl_hits) == 1:
+                    sites.append(rtl_hits[0])
 
     # Site 16: (*RunCommandTool).runCommand non-daemon 60s default NotificationTimeoutSeconds wakeup
     rc_key = next((k for k in funcs if k.endswith("/tools.(*RunCommandTool).runCommand")), None)

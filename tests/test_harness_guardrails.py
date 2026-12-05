@@ -1839,6 +1839,192 @@ class V2351AdaptationTests(unittest.TestCase):
             [],
         )
 
+        # 10. Desktop Site 15 (v2.38.0+ 69B / v2.26.0 57B / legacy 54B unified context, boundary & CPU behavior guard)
+        rtl_sym = "google3/third_party/jetski/cortex/handlers/handlers.(*RunCommandHandler).runTaskListeners"
+        rtl_cases = (
+            (
+                "v2.38.0",
+                bytes.fromhex(
+                    "4885c90f84c2000000488b9c2488030000488b334885f60f849e000000"
+                    "488bb6980000004885f60f8489000000803e007513"
+                    "4885d2be0000000041b801000000e994000000"
+                ),
+                bytes.fromhex("4869c100ca9a3be8"),
+                203,
+                bytes.fromhex("4885d2be0000000041b801000000"),
+                "rcx",
+            ),
+            (
+                "v2.26.0",
+                bytes.fromhex(
+                    "4885c90f8494000000488b9c2460020000488b334885f67475"
+                    "488bb6980000004885f67464803e00750f4885d2be00000000bf01000000eb71"
+                ),
+                bytes.fromhex("4869c100ca9a3be8"),
+                157,
+                bytes.fromhex("4885d2be00000000bf01000000"),
+                "rcx",
+            ),
+            (
+                "legacy-54B",
+                bytes.fromhex(
+                    "4885f60f849e000000488b394885ff0f8482000000488bbf98000000"
+                    "4885ff7471803f0075104885dbbf0000000041b800000000eb7f"
+                ),
+                bytes.fromhex("895424744869c600ca9a3be8"),
+                167,
+                bytes.fromhex("4885dbbf0000000041b800000000"),
+                "rsi",
+            ),
+        )
+        rtl_fn_off = 0x100
+        rtl_pos = 0x20
+        located_rtl_patches = []
+        for gen_name, cand_orig, timer_prefix, join_off, join_bytes, timeout_reg in rtl_cases:
+            blk_len = len(cand_orig)
+            tp_len = len(timer_prefix)
+            rtl_buf = bytearray(b"\x90" * 0x260)
+            rtl_buf[rtl_pos : rtl_pos + blk_len] = cand_orig
+            rtl_funcs = {"time.NewTimer": (nt_fn_off, 16), rtl_sym: (rtl_fn_off, len(rtl_buf))}
+            # Negative A: missing timer_prefix+CALL -> rejected
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * rtl_fn_off + rtl_buf), rtl_funcs), [], gen_name)
+            # Negative B: valid context prefix/join, but wrong CALL callee -> rejected
+            call_rel_pos = rtl_pos + blk_len + tp_len
+            rtl_buf[rtl_pos + blk_len : call_rel_pos] = timer_prefix
+            rtl_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", 0x60 - (rtl_fn_off + call_rel_pos + 4))
+            rtl_buf[rtl_pos + join_off : rtl_pos + join_off + len(join_bytes)] = join_bytes
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * rtl_fn_off + rtl_buf), rtl_funcs), [], gen_name)
+            # Negative C: valid CALL time.NewTimer, corrupted join -> rejected
+            rtl_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", nt_fn_off - (rtl_fn_off + call_rel_pos + 4))
+            rtl_buf[rtl_pos + join_off : rtl_pos + join_off + len(join_bytes)] = b"\x90" * len(join_bytes)
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * rtl_fn_off + rtl_buf), rtl_funcs), [], gen_name)
+            # Restore valid join
+            rtl_buf[rtl_pos + join_off : rtl_pos + join_off + len(join_bytes)] = join_bytes
+            # Negative D: missing time.NewTimer symbol in funcs -> rejected even with full valid context
+            self.assertEqual(
+                patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * rtl_fn_off + rtl_buf), {rtl_sym: (rtl_fn_off, len(rtl_buf))}),
+                [],
+                gen_name,
+            )
+            # Negative E: block-end truncation, CALL rel32 truncation, and join truncation -> all rejected
+            for trunc_sz in (rtl_pos + blk_len, call_rel_pos + 3, rtl_pos + join_off + len(join_bytes) - 1):
+                self.assertEqual(
+                    patch_sites.locate_bg_task_timeout_sites(
+                        bytes(b"\x00" * rtl_fn_off + rtl_buf[:trunc_sz]),
+                        {"time.NewTimer": (nt_fn_off, 16), rtl_sym: (rtl_fn_off, trunc_sz)},
+                    ),
+                    [],
+                    f"{gen_name} trunc={trunc_sz}",
+                )
+            # Positive Pass 1 & Pass 2 lossless round-trip
+            rtl_img = bytearray(b"\x00" * rtl_fn_off) + rtl_buf
+            rtl_p1 = patch_sites.locate_bg_task_timeout_sites(bytes(rtl_img), rtl_funcs)
+            self.assertEqual(len(rtl_p1), 1, gen_name)
+            self.assertEqual(rtl_p1[0][1], rtl_fn_off + rtl_pos, gen_name)
+            self.assertEqual(rtl_p1[0][2], cand_orig, gen_name)
+            cand_patch = rtl_p1[0][3]
+            self.assertEqual(len(cand_patch), blk_len, gen_name)
+            rtl_img[rtl_fn_off + rtl_pos : rtl_fn_off + rtl_pos + blk_len] = cand_patch
+            rtl_p2 = patch_sites.locate_bg_task_timeout_sites(bytes(rtl_img), rtl_funcs)
+            self.assertEqual(rtl_p2, rtl_p1, gen_name)
+            located_rtl_patches.append((gen_name, blk_len, join_off, timeout_reg, cand_patch))
+            # Negative F: duplicate valid candidates -> rejected
+            rtl_pos2 = 0x160
+            rtl_buf2 = bytearray(rtl_buf)
+            rtl_buf2[rtl_pos2 : rtl_pos2 + blk_len] = cand_orig
+            call_rel_pos2 = rtl_pos2 + blk_len + tp_len
+            rtl_buf2[rtl_pos2 + blk_len : call_rel_pos2] = timer_prefix
+            rtl_buf2[call_rel_pos2 : call_rel_pos2 + 4] = struct.pack("<i", nt_fn_off - (rtl_fn_off + call_rel_pos2 + 4))
+            rtl_buf2[rtl_pos2 + join_off : rtl_pos2 + join_off + len(join_bytes)] = join_bytes
+            self.assertEqual(
+                patch_sites.locate_bg_task_timeout_sites(
+                    bytes(b"\x00" * rtl_fn_off + rtl_buf2),
+                    {"time.NewTimer": (nt_fn_off, 16), rtl_sym: (rtl_fn_off, len(rtl_buf2))},
+                ),
+                [],
+                gen_name,
+            )
+
+        # Cross-generation guard: valid v2.38.0 69B + uncontextualized legacy 54B decoy -> keeps valid v2.38.0 hit
+        v238_orig, v238_tp, v238_join_off, v238_join_bytes = rtl_cases[0][1:5]
+        legacy_orig = rtl_cases[2][1]
+        mix_buf = bytearray(b"\x90" * 0x260)
+        mix_buf[rtl_pos : rtl_pos + len(v238_orig)] = v238_orig
+        mix_call_rel = rtl_pos + len(v238_orig) + len(v238_tp)
+        mix_buf[rtl_pos + len(v238_orig) : mix_call_rel] = v238_tp
+        mix_buf[mix_call_rel : mix_call_rel + 4] = struct.pack("<i", nt_fn_off - (rtl_fn_off + mix_call_rel + 4))
+        mix_buf[rtl_pos + v238_join_off : rtl_pos + v238_join_off + len(v238_join_bytes)] = v238_join_bytes
+        mix_buf[0x190 : 0x190 + len(legacy_orig)] = legacy_orig
+        mix_hits = patch_sites.locate_bg_task_timeout_sites(
+            bytes(b"\x00" * rtl_fn_off + mix_buf),
+            {"time.NewTimer": (nt_fn_off, 16), rtl_sym: (rtl_fn_off, len(mix_buf))},
+        )
+        self.assertEqual(len(mix_hits), 1)
+        self.assertEqual(mix_hits[0][1], rtl_fn_off + rtl_pos)
+
+        # Real x86_64 CPU execution verification of all 3 Site 15 patch blocks (produced by locator above)
+        import platform
+
+        if sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64"):
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            kernel32.VirtualAlloc.restype = ctypes.c_void_p
+            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            kernel32.VirtualFree.restype = ctypes.c_int
+
+            sentinels = (0x1111222233334444, 0x2222333344445555, 0x3333444455556666, 0x4444555566667777)
+            prologue = (
+                bytes.fromhex("53564154415541564881eca00000004d89c648898c24800000004889ce4889d3")
+                + b"".join(
+                    bytes.fromhex(op) + struct.pack("<Q", val)
+                    for op, val in zip(("49ba", "49bb", "49bc", "49bd"), sentinels)
+                )
+            )
+            epilogue_tail = bytes.fromhex(
+                "488b842480000000498946104d8956184d895e204d8966284d896e30"
+                "4881c4a0000000415e415d415c5e5bc3"
+            )
+            fn_type = ctypes.CFUNCTYPE(None, ctypes.c_int64, ctypes.c_uint64, ctypes.c_void_p)
+            cmd_non_daemon = (ctypes.c_uint8 * 0x70)()
+            cmd_non_daemon[0x68] = 0
+            cmd_daemon = (ctypes.c_uint8 * 0x70)()
+            cmd_daemon[0x68] = 1
+            out_arr = (ctypes.c_uint64 * 7)()
+
+            for gen_name, blk_len, join_off, timeout_reg, cand_patch in located_rtl_patches:
+                region = bytearray(b"\xcc" * 256)
+                region[0:blk_len] = cand_patch
+                region[blk_len : blk_len + 12] = bytes.fromhex("49c70601000000e9") + struct.pack("<i", 244 - blk_len)
+                region[join_off : join_off + 12] = bytes.fromhex("49c70602000000e9") + struct.pack("<i", 244 - join_off)
+                store_reg = bytes.fromhex("49894e08") if timeout_reg == "rcx" else bytes.fromhex("49897608")
+                code = prologue + bytes(region) + store_reg + epilogue_tail
+                mem = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x40)
+                self.assertTrue(mem, f"VirtualAlloc failed for {gen_name}")
+                try:
+                    ctypes.memmove(mem, code, len(code))
+                    fn = fn_type(mem)
+                    cpu_cases = (
+                        (120, 0, 1, 120, 120),
+                        (120, ctypes.addressof(cmd_daemon), 1, 120, 120),
+                        (120, ctypes.addressof(cmd_non_daemon), 1, 120, 120),
+                        (0, 0, 2, 0, 0),
+                        (-5, 0, 2, (-5) & ((1 << 64) - 1), (-5) & ((1 << 64) - 1)),
+                        (0, ctypes.addressof(cmd_daemon), 2, 0, 0),
+                        (-5, ctypes.addressof(cmd_daemon), 2, (-5) & ((1 << 64) - 1), (-5) & ((1 << 64) - 1)),
+                        (0, ctypes.addressof(cmd_non_daemon), 1, 60, 60),
+                        (-5, ctypes.addressof(cmd_non_daemon), 1, 60, 60),
+                    )
+                    for t_in, cmd_ptr, exp_br, exp_reg, exp_slot in cpu_cases:
+                        fn(t_in, cmd_ptr, ctypes.byref(out_arr))
+                        self.assertEqual(out_arr[0], exp_br, f"{gen_name} branch t={t_in} ptr={cmd_ptr}")
+                        self.assertEqual(out_arr[1], exp_reg, f"{gen_name} reg t={t_in} ptr={cmd_ptr}")
+                        self.assertEqual(out_arr[2], exp_slot, f"{gen_name} [rsp+0x80] t={t_in} ptr={cmd_ptr}")
+                        self.assertEqual(tuple(out_arr[3:7]), sentinels, f"{gen_name} r10..r13 t={t_in} ptr={cmd_ptr}")
+                finally:
+                    kernel32.VirtualFree(mem, 0, 0x8000)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
