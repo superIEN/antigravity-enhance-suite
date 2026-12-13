@@ -290,8 +290,15 @@ def patch_ipc_handlers_js(code: str) -> str:
         try {
             const parsed = new URL(_event.sender.getURL() || '');
             const liveLsPort = (0, languageServer_agy_ipc.getLsPort)();
+            const liveLsBase = typeof languageServer_agy_ipc.getLsBaseUrl === 'function'
+                ? (0, languageServer_agy_ipc.getLsBaseUrl)()
+                : '';
+            const expectedProto = liveLsBase ? new URL(liveLsBase).protocol : null;
+            const protoOk = expectedProto
+                ? (parsed.protocol === expectedProto)
+                : (parsed.protocol === 'https:' || parsed.protocol === 'http:');
             if (
-                parsed.protocol !== 'https:' ||
+                !protoOk ||
                 parsed.hostname !== '127.0.0.1' ||
                 parsed.username !== '' ||
                 parsed.password !== '' ||
@@ -357,9 +364,72 @@ def patch_ipc_handlers_js(code: str) -> str:
     const path = require('path');
     const os_agy = require('os');
     const fsSync = require('fs');
+    const crypto_agy_ipc = require('crypto');
     const agyRuntimeDir = process.env.AGY_ENHANCE_DIR || path.join(os_agy.homedir(), '.gemini', 'agy-enhance');
     const agyPrefsPath = path.join(agyRuntimeDir, 'preferences.v3.json');
     const agyBackupsDir = path.join(agyRuntimeDir, 'backups');
+    const agyLiveSessionPath = path.join(agyRuntimeDir, 'live_hub_session.json');
+    const agyHotInjectNonce = crypto_agy_ipc.randomBytes(32).toString('hex');
+
+    function resolveAgyLiveOrigin(portOverride) {
+        const livePort = (typeof portOverride === 'number' && portOverride > 0)
+            ? portOverride
+            : (0, languageServer_agy_ipc.getLsPort)();
+        if (!livePort || livePort <= 0) return '';
+        const liveBase = typeof languageServer_agy_ipc.getLsBaseUrl === 'function'
+            ? (0, languageServer_agy_ipc.getLsBaseUrl)()
+            : '';
+        if (liveBase) {
+            try {
+                const parsedBase = new URL(liveBase);
+                if ((parsedBase.protocol === 'http:' || parsedBase.protocol === 'https:') && parsedBase.hostname === '127.0.0.1') {
+                    return `${parsedBase.protocol}//127.0.0.1:${livePort}`;
+                }
+            } catch {}
+        }
+        let winOrigin = 'https://127.0.0.1';
+        try {
+            const cMod = require('./constants');
+            if (cMod && typeof cMod.WINDOW_ORIGIN === 'string' && /^https?:\\/\\/127\\.0\\.0\\.1$/.test(cMod.WINDOW_ORIGIN)) {
+                winOrigin = cMod.WINDOW_ORIGIN;
+            }
+        } catch {}
+        return `${winOrigin}:${livePort}`;
+    }
+
+    function writeAgyLiveHubSession(portOverride) {
+        try {
+            const origin = resolveAgyLiveOrigin(portOverride);
+            if (!origin) return;
+            const parsedOrigin = new URL(origin);
+            fsSync.mkdirSync(agyRuntimeDir, { recursive: true });
+            const tmpPath = `${agyLiveSessionPath}.tmp.${process.pid}`;
+            const payload = JSON.stringify({
+                pid: process.pid,
+                origin,
+                port: Number(parsedOrigin.port),
+                nonce: agyHotInjectNonce,
+                lsGeneration: global.__agyLsGeneration || 1,
+            }, null, 2);
+            fsSync.writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+            fsSync.renameSync(tmpPath, agyLiveSessionPath);
+        } catch {}
+    }
+
+    global.__agyWriteLiveHubSession = writeAgyLiveHubSession;
+    writeAgyLiveHubSession();
+    try {
+        electron_1.app?.once?.('will-quit', () => {
+            try {
+                if (fsSync.existsSync(agyLiveSessionPath)) {
+                    const cur = JSON.parse(fsSync.readFileSync(agyLiveSessionPath, 'utf-8'));
+                    if (cur && cur.pid === process.pid) {
+                        fsSync.unlinkSync(agyLiveSessionPath);
+                    }
+                }
+            } catch {}
+        });
+    } catch {}
     const DEFAULT_AGY_PREFS = {
         schemaVersion: 3,
         revision: 1,
@@ -424,6 +494,18 @@ def patch_ipc_handlers_js(code: str) -> str:
             global: agyPrefsState.global,
             windowDefaults: agyPrefsState.windowDefaults,
         };
+    });
+
+    electron_1.ipcMain.handle('agy:verify-hot-inject-target', async (_event, challenge) => {
+        if (!isTrustedAgySender(_event)) return null;
+        if (typeof challenge !== 'string' || !/^[0-9a-f]{16,128}$/i.test(challenge)) return null;
+        const origin = resolveAgyLiveOrigin();
+        if (!origin) return null;
+        const mac = crypto_agy_ipc
+            .createHmac('sha256', agyHotInjectNonce)
+            .update(`${origin}:${challenge}`)
+            .digest('hex');
+        return { ok: true, origin, mac };
     });
 
     electron_1.ipcMain.handle('agy:update-preferences', async (_event, payload) => {
@@ -552,7 +634,7 @@ if (typeof isRemoteWindow === 'undefined' || !isRemoteWindow) {
         try {
             const g = globalThis;
             if (!g.window || !g.localStorage || !g.location) return;
-            if (g.location.protocol !== 'https:' || g.location.hostname !== '127.0.0.1') return;
+            if ((g.location.protocol !== 'https:' && g.location.protocol !== 'http:') || g.location.hostname !== '127.0.0.1') return;
 
             const REQUIRED_FLAGS = {
                 'enable-trajectory-debug-tools': true,
@@ -637,6 +719,7 @@ const agyBridgeAPI = {
         };
     },
     setTitleBarOverlay: (options) => electron_1.ipcRenderer.invoke('window:set-title-bar-overlay', options),
+    verifyHotInjectTarget: (challenge) => electron_1.ipcRenderer.invoke('agy:verify-hot-inject-target', challenge),
 };
 electron_1.contextBridge.exposeInMainWorld('__AGY_BRIDGE__', agyBridgeAPI);
 try {
@@ -667,6 +750,8 @@ const EXPECTED_LOADER_SHA256 = "{loader_sha256}";
 const EXPECTED_LOADER_BYTES = {loader_byte_len};
 const EXPECTED_LOADER_VERSION = "3.6.0-macos-merged";
 const languageServer_agy = require("./languageServer");
+let constants_agy = null;
+try {{ constants_agy = require("./constants"); }} catch {{}}
 
 function verifyLoaderIntegrity(rawBytes, actualSha) {{
     if (rawBytes.length === EXPECTED_LOADER_BYTES && actualSha === EXPECTED_LOADER_SHA256) {{
@@ -711,7 +796,15 @@ function attachControlledEnhancement(win) {{
             if (disposed || wc.isDestroyed()) return;
             const currentUrl = wc.getURL() || '';
             const livePort = (0, languageServer_agy.getLsPort)();
-            const expectedOrigin = livePort > 0 ? `https://127.0.0.1:${{livePort}}` : '';
+            const liveBase = typeof languageServer_agy.getLsBaseUrl === 'function'
+                ? (0, languageServer_agy.getLsBaseUrl)()
+                : '';
+            const winOrigin = (constants_agy && typeof constants_agy.WINDOW_ORIGIN === 'string' && constants_agy.WINDOW_ORIGIN)
+                ? constants_agy.WINDOW_ORIGIN
+                : 'https://127.0.0.1';
+            const expectedOrigin = livePort > 0
+                ? (liveBase ? new URL(liveBase).origin : `${{winOrigin}}:${{livePort}}`)
+                : '';
             if (!expectedOrigin || new URL(currentUrl).origin !== expectedOrigin) return;
             if (!fs.existsSync(AGY_LOADER_PATH)) return;
             const rawBytes = await fs.promises.readFile(AGY_LOADER_PATH);
@@ -765,7 +858,7 @@ function attachControlledEnhancement(win) {{
         }}
         try {{
             const livePort = (0, languageServer_agy.getLsPort)();
-            if (livePort > 0 && typeof url === 'string' && url.startsWith('https://127.0.0.1:')) {{
+            if (livePort > 0 && typeof url === 'string' && (url.startsWith('https://127.0.0.1:') || url.startsWith('http://127.0.0.1:'))) {{
                 const parsedUrl = new URL(url);
                 parsedUrl.port = String(livePort);
                 url = parsedUrl.toString();
@@ -1052,6 +1145,7 @@ function terminateChildBounded(child, graceMs = 3000) {
                     const actualPort = parseInt(m[1], 10);
                     _lsPort = actualPort;
                     global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;
+                    try { global.__agyWriteLiveHubSession?.(actualPort); } catch {}
                     resolve({
                         port: actualPort,
                         process: child,
@@ -1313,6 +1407,7 @@ function terminateChildBounded(child, graceMs = 3000) {
                     const actualPort = parseInt(m[1], 10);
                     (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: actualPort, csrfToken: csrf });
                     global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;
+                    try { global.__agyWriteLiveHubSession?.(actualPort); } catch {}
                     resolve({
                         port: actualPort,
                         process: child,
@@ -1363,7 +1458,107 @@ function terminateChildBounded(child, graceMs = 3000) {
             });
         });"""
 
-    if old_spawn_block_v234 in code:
+    old_spawn_block_v240 = old_spawn_block_v234.replace(
+        """        let resolved = false;
+        let logStreamEnded = false;""",
+        """        let resolved = false;
+        let httpPort;
+        let httpsPort;
+        let logStreamEnded = false;""",
+        1,
+    ).replace(
+        """            if (!resolved) {
+                const m = PORT_PATTERN.exec(line);
+                if (m) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(m[1], 10);
+                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: actualPort, csrfToken: csrf });
+                    resolve({
+                        port: actualPort,
+                        process: _lsProcess,
+                        exitPromise,
+                    });
+                }
+            }""",
+        """            if (!resolved) {
+                const httpsMatch = HTTPS_PORT_PATTERN.exec(line);
+                if (httpsMatch) {
+                    httpsPort = parseInt(httpsMatch[1], 10);
+                }
+                const httpMatch = HTTP_PORT_PATTERN.exec(line);
+                if (httpMatch) {
+                    httpPort = parseInt(httpMatch[1], 10);
+                }
+                if (httpPort !== undefined && httpsPort !== undefined) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: httpPort, csrfToken: csrf });
+                    resolve({
+                        port: httpPort,
+                        httpsPort,
+                        process: _lsProcess,
+                        exitPromise,
+                    });
+                }
+            }""",
+        1,
+    )
+
+    new_spawn_block_v240 = new_spawn_block_v234.replace(
+        """        let resolved = false;
+        let logStreamEnded = false;""",
+        """        let resolved = false;
+        let httpPort;
+        let httpsPort;
+        let logStreamEnded = false;""",
+        1,
+    ).replace(
+        """            if (!resolved) {
+                const m = PORT_PATTERN.exec(line);
+                if (m) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(m[1], 10);
+                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: actualPort, csrfToken: csrf });
+                    global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;
+                    try { global.__agyWriteLiveHubSession?.(actualPort); } catch {}
+                    resolve({
+                        port: actualPort,
+                        process: child,
+                        exitPromise,
+                    });
+                }
+            }""",
+        """            if (!resolved) {
+                const httpsMatch = HTTPS_PORT_PATTERN.exec(line);
+                if (httpsMatch) {
+                    httpsPort = parseInt(httpsMatch[1], 10);
+                }
+                const httpMatch = HTTP_PORT_PATTERN.exec(line);
+                if (httpMatch) {
+                    httpPort = parseInt(httpMatch[1], 10);
+                }
+                if (httpPort !== undefined && httpsPort !== undefined) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: httpPort, csrfToken: csrf });
+                    global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;
+                    try { global.__agyWriteLiveHubSession?.(httpPort); } catch {}
+                    resolve({
+                        port: httpPort,
+                        httpsPort,
+                        process: child,
+                        exitPromise,
+                    });
+                }
+            }""",
+        1,
+    )
+
+    if old_spawn_block_v240 in code:
+        code = code.replace(old_spawn_block_v240, new_spawn_block_v240, 1)
+    elif old_spawn_block_v234 in code:
         code = code.replace(old_spawn_block_v234, new_spawn_block_v234, 1)
     else:
         assert old_spawn_block in code, "languageServer.js spawn block anchor not found"
@@ -1447,6 +1642,36 @@ function terminateChildBounded(child, graceMs = 3000) {
             }
             monitorLsCrashInternal(newHandle, newHandle.port, csrf, options);"""
 
+    old_restart_v240 = """            const newHandle = await startLanguageServer(port, csrf, options);
+            (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: newHandle.port, csrfToken: csrf });
+            if (options.onPortChanged) {
+                if (newHandle.httpsPort !== undefined) {
+                    options.onPortChanged(newHandle.port, newHandle.httpsPort);
+                }
+                else {
+                    options.onPortChanged(newHandle.port);
+                }
+            }
+            // Recurse
+            monitorLsCrashInternal(newHandle, port, csrf, options);"""
+
+    new_restart_v240 = new_restart_v234.replace(
+        """            if (options.onPortChanged) {
+                options.onPortChanged(newHandle.port);
+            }""",
+        """            if (options.onPortChanged) {
+                if (newHandle.httpsPort !== undefined) {
+                    options.onPortChanged(newHandle.port, newHandle.httpsPort);
+                }
+                else {
+                    options.onPortChanged(newHandle.port);
+                }
+            }""",
+        1,
+    )
+
+    if old_restart_v240 in code:
+        return code.replace(old_restart_v240, new_restart_v240, 1)
     if old_restart_v234 in code:
         return code.replace(old_restart_v234, new_restart_v234, 1)
     assert old_restart in code, "languageServer.js restart block anchor not found"
@@ -1511,6 +1736,7 @@ def patch_main_js(code: str) -> str:
                 const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
                 const lsGen = global.__agyLsGeneration || 1;
                 global.__agyLastPort = newPort;
+                try { global.__agyWriteLiveHubSession?.(newPort); } catch {}
                 console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/ (gen=${lsGen})`);
                 // Apply cert trust
                 (0, languageServer_1.setupLocalCertTrust)();
@@ -1606,6 +1832,7 @@ def patch_main_js(code: str) -> str:
                     return;
                 }
                 global.__agyLastPort = newPort;
+                try { global.__agyWriteLiveHubSession?.(newPort); } catch {}
                 console.log(`[Auto-Restart] Port changed to ${newPort}! Updating registered AGY windows...`);
                 if (!HEADLESS) {
                     const windows = getLocalWins();
@@ -1617,7 +1844,7 @@ def patch_main_js(code: str) -> str:
                             const cur = wc.getURL() || '';
                             const parsed = new URL(cur);
                             if (
-                                parsed.protocol === 'https:' &&
+                                (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
                                 parsed.hostname === '127.0.0.1' &&
                                 parsed.username === '' &&
                                 parsed.password === ''
@@ -1651,6 +1878,87 @@ def patch_main_js(code: str) -> str:
         "// Hub windows only: aux windows and SSH windows keep their own pages.",
     )
 
+    old_port_cb_v240 = """            onPortChanged: (newPort, newHttpsPort) => {
+                lsExited = false;
+                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
+                (0, captureWindow_1.disposeCaptureWindow)();
+                mendelFlagSync?.onPortChanged(newPort);
+                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
+                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/`);
+                // Main-process ActuatorService streams still dial TLS HTTP/2 until
+                // migrated to h2c in a separate change.
+                if (newHttpsPort !== undefined) {
+                    (0, mainClient_1.mainActuatorClientPortChanged)(newHttpsPort);
+                }
+                else {
+                    console.error('[Main] Language server restart did not report an HTTPS port; main ActuatorClient not updated');
+                }
+                if (!HEADLESS) {
+                    // Hub windows only: aux windows and SSH windows keep their own pages.
+                    const windows = (0, utils_1.getLocalHubWindows)();
+                    if (windows.length === 0 && pendingDeepLink !== null) {
+                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
+                        electron_1.app.focus({ steal: true });
+                    }
+                    else {
+                        for (const win of windows) {
+                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();
+                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);
+                            if (targetUrl) {
+                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);
+                            }
+                        }
+                    }
+                }
+            },"""
+
+    new_port_cb_v240 = """            onPortChanged: (newPort, newHttpsPort) => {
+                lsExited = false;
+                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
+                (0, captureWindow_1.disposeCaptureWindow)();
+                mendelFlagSync?.onPortChanged(newPort);
+                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
+                const lsGen = global.__agyLsGeneration || 1;
+                global.__agyLastPort = newPort;
+                try { global.__agyWriteLiveHubSession?.(newPort); } catch {}
+                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/ (gen=${lsGen})`);
+                // Main-process ActuatorService streams still dial TLS HTTP/2 until
+                // migrated to h2c in a separate change.
+                if (newHttpsPort !== undefined) {
+                    (0, mainClient_1.mainActuatorClientPortChanged)(newHttpsPort);
+                }
+                else {
+                    console.error('[Main] Language server restart did not report an HTTPS port; main ActuatorClient not updated');
+                }
+                if (!HEADLESS) {
+                    // Hub windows only: aux windows and SSH windows keep their own pages.
+                    const windows = (0, utils_1.getLocalHubWindows)();
+                    for (const w of windows) {
+                        if (w && !w.isDestroyed?.()) {
+                            const wc = (0, utils_1.getHubWebContents)(w) || w.webContents;
+                            if (wc && !wc.isDestroyed?.()) {
+                                wc.send('agy:preferences-changed', { lsGeneration: lsGen });
+                            }
+                        }
+                    }
+                    if (windows.length === 0 && pendingDeepLink !== null) {
+                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
+                        electron_1.app.focus({ steal: true });
+                    }
+                    else {
+                        for (const win of windows) {
+                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();
+                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);
+                            if (targetUrl) {
+                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);
+                            }
+                        }
+                    }
+                }
+            },"""
+
+    if old_port_cb_v240 in code:
+        return code.replace(old_port_cb_v240, new_port_cb_v240, 1)
     if old_port_cb_v235 in code:
         return code.replace(old_port_cb_v235, new_port_cb_v235, 1)
     if old_port_cb_v234 in code:

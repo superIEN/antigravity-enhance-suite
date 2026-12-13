@@ -1590,6 +1590,7 @@ class V2351AdaptationTests(unittest.TestCase):
 
         # 5. Site 16 & Site 21 Pass-2 before_hex exact round-trip reconstruction
         wib_sym = "google3/third_party/jetski/cortex/tools/tools.(*runningCommand).waitInBackground"
+        ps_sym = "google3/third_party/jetski/cortex/tools/tools.(*RunCommandTool).ParameterSchema"
         mwr_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2.1-range1"
         idle_sym = "google3/third_party/oneharness/pkg/agentstate/agentstate.(*AgentState).SubagentsAndTasksIdle"
         gw_sym = "google3/third_party/jetski/gateway/gateway.GatewayModelDetails"
@@ -1598,15 +1599,18 @@ class V2351AdaptationTests(unittest.TestCase):
             "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
             "4885d27f0931d2bb01000000eb5b4889d0"
         )
+        ps_v231_bytes = bytes.fromhex("48898424c80200000fb670484084f60f8421010000")
         mwr_orig_21 = b"\xe8" + struct.pack("<i", 64 - (200 + 5)) + bytes.fromhex("488b4c2438803900752184c0741d")
         rt_img = bytearray(b"\x90" * 320)
         rt_img[100 : 100 + len(wib_orig_v231)] = wib_orig_v231
         rt_img[200 : 200 + len(mwr_orig_21)] = mwr_orig_21
+        rt_img[260 : 260 + len(ps_v231_bytes)] = ps_v231_bytes
         rt_funcs = {
             idle_sym: (64, 16),
             gw_sym: (80, 16),
             wib_sym: (100, len(wib_orig_v231)),
             mwr_sym: (200, len(mwr_orig_21)),
+            ps_sym: (260, len(ps_v231_bytes)),
         }
         pass1_bg = patch_sites.locate_bg_task_timeout_sites(bytes(rt_img), rt_funcs)
         self.assertEqual(len(pass1_bg), 2)
@@ -1766,12 +1770,13 @@ class V2351AdaptationTests(unittest.TestCase):
             "488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
             "488953384869c200ca9a3beb27" + ("90" * 39)
         )
-        # Static 0x228 round-trip (CLI v1.5.21)
+        # Static 0x228 round-trip (CLI v1.5.21) with ParameterSchema (+0x48) present
         wib_228_orig = bytes.fromhex("488b8c2428020000") + wib_tail_v231
         wib_228_patch = bytes.fromhex("488b8c2428020000") + wib_tail_patch
         img_228 = bytearray(b"\x90" * 240)
         img_228[64 : 64 + len(wib_228_orig)] = wib_228_orig
-        funcs_228 = {gw_sym: (32, 16), wib_sym: (64, len(wib_228_orig))}
+        img_228[180 : 180 + len(ps_v231_bytes)] = ps_v231_bytes
+        funcs_228 = {gw_sym: (32, 16), wib_sym: (64, len(wib_228_orig)), ps_sym: (180, len(ps_v231_bytes))}
         p1_228 = patch_sites.locate_bg_task_timeout_sites(bytes(img_228), funcs_228)
         self.assertEqual(len(p1_228), 1)
         self.assertEqual(p1_228[0][1:], (64, wib_228_orig, wib_228_patch))
@@ -1782,6 +1787,7 @@ class V2351AdaptationTests(unittest.TestCase):
         # Dynamic stack-slot fallback (e.g. [rsp+0x238]) with CALL time.NewTimer (+88), join-target (+169), static-decoy & uniqueness verification
         wib_fn_off = 0x100
         nt_fn_off = 0x40
+        ps_dyn_off = 0x80
         wib_238_head = bytes.fromhex("488b8c2438020000")
         wib_238_orig = wib_238_head + wib_tail_v231
         wib_238_patch = wib_238_head + wib_tail_patch
@@ -1790,10 +1796,17 @@ class V2351AdaptationTests(unittest.TestCase):
         wib_dyn_buf[0x10 : 0x10 + 88] = wib_228_orig
         cand_pos = 0x120
         wib_dyn_buf[cand_pos : cand_pos + 88] = wib_238_orig
-        dyn_wib_funcs = {"time.NewTimer": (nt_fn_off, 16), gw_sym: (0x60, 16), wib_sym: (wib_fn_off, len(wib_dyn_buf))}
+        wib_dyn_prefix = bytearray(b"\x00" * wib_fn_off)
+        wib_dyn_prefix[ps_dyn_off : ps_dyn_off + len(ps_v231_bytes)] = ps_v231_bytes
+        dyn_wib_funcs = {
+            "time.NewTimer": (nt_fn_off, 16),
+            gw_sym: (0x60, 16),
+            ps_sym: (ps_dyn_off, len(ps_v231_bytes)),
+            wib_sym: (wib_fn_off, len(wib_dyn_buf)),
+        }
         # Negative A: non-CALL opcode (NOP) at +88 -> rejected
         self.assertEqual(
-            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            patch_sites.locate_bg_task_timeout_sites(bytes(wib_dyn_prefix + wib_dyn_buf), dyn_wib_funcs),
             [],
         )
         # Negative B: valid join at +169, but E8 CALL at +88 points to wrong callee (0x60 instead of nt_fn_off) -> rejected
@@ -1802,7 +1815,7 @@ class V2351AdaptationTests(unittest.TestCase):
         wib_dyn_buf[call_off_wib : call_off_wib + 5] = b"\xe8" + struct.pack("<i", wrong_rel)
         wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
         self.assertEqual(
-            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            patch_sites.locate_bg_task_timeout_sites(bytes(wib_dyn_prefix + wib_dyn_buf), dyn_wib_funcs),
             [],
         )
         # Negative C: valid E8 CALL time.NewTimer at +88, but corrupted join bytes at +169 -> rejected
@@ -1810,12 +1823,12 @@ class V2351AdaptationTests(unittest.TestCase):
         wib_dyn_buf[call_off_wib : call_off_wib + 5] = b"\xe8" + struct.pack("<i", call_rel_nt)
         wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x90" * 7
         self.assertEqual(
-            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            patch_sites.locate_bg_task_timeout_sites(bytes(wib_dyn_prefix + wib_dyn_buf), dyn_wib_funcs),
             [],
         )
         # Restore valid join at +169 -> contextless static 0x228 decoy at +0x10 is ignored and valid 0x238 at +0x120 matches & round-trips
         wib_dyn_buf[cand_pos + 169 : cand_pos + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
-        dyn_wib_img = bytearray(b"\x00" * wib_fn_off) + wib_dyn_buf
+        dyn_wib_img = bytearray(wib_dyn_prefix) + wib_dyn_buf
         p1_238 = patch_sites.locate_bg_task_timeout_sites(bytes(dyn_wib_img), dyn_wib_funcs)
         self.assertEqual(len(p1_238), 1)
         self.assertEqual(p1_238[0][1:], (wib_fn_off + cand_pos, wib_238_orig, wib_238_patch))
@@ -1828,14 +1841,18 @@ class V2351AdaptationTests(unittest.TestCase):
         wib_dyn_buf[dup_call_0 : dup_call_0 + 5] = b"\xe8" + struct.pack("<i", nt_fn_off - (wib_fn_off + dup_call_0 + 5))
         wib_dyn_buf[0x10 + 169 : 0x10 + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
         self.assertEqual(
-            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * wib_fn_off + wib_dyn_buf), dyn_wib_funcs),
+            patch_sites.locate_bg_task_timeout_sites(bytes(wib_dyn_prefix + wib_dyn_buf), dyn_wib_funcs),
             [],
         )
         dup_static = bytearray(b"\x90" * 320)
         dup_static[32 : 32 + 88] = wib_228_orig
         dup_static[160 : 160 + 88] = wib_228_patch
+        dup_static[280 : 280 + len(ps_v231_bytes)] = ps_v231_bytes
         self.assertEqual(
-            patch_sites.locate_bg_task_timeout_sites(bytes(dup_static), {gw_sym: (8, 16), wib_sym: (32, 260)}),
+            patch_sites.locate_bg_task_timeout_sites(
+                bytes(dup_static),
+                {gw_sym: (8, 16), wib_sym: (32, 240), ps_sym: (280, len(ps_v231_bytes))},
+            ),
             [],
         )
 
@@ -2024,6 +2041,675 @@ class V2351AdaptationTests(unittest.TestCase):
                         self.assertEqual(tuple(out_arr[3:7]), sentinels, f"{gen_name} r10..r13 t={t_in} ptr={cmd_ptr}")
                 finally:
                     kernel32.VirtualFree(mem, 0, 0x8000)
+
+
+class V240AdaptationTests(unittest.TestCase):
+    def test_v240_asar_http_origin_and_dual_port_ls_and_hot_inject(self) -> None:
+        from src import build_asar, hot_inject
+
+        # 1. ipcHandlers.js: accepts http://127.0.0.1 when getLsBaseUrl() reports http, keeps port/protocol isolation
+        ipc_sample = (
+            "    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (event, options) => {\n"
+            "        // The sender's own window: each window has its own overlay, and a theme\n"
+            "        // change reaches every window's renderer, focused or not.\n"
+            "        const win = windowForSender(event?.sender);\n"
+            "        // Only SSH windows on Windows and Linux have a native caption-button\n"
+            "        // overlay to keep in sync (see createWindow in utils.ts). macOS has\n"
+            "        // none, and a window whose page draws its own buttons (every local\n"
+            "        // Windows and Linux window) has none to update (Electron would throw).\n"
+            "        if (win && !(0, utils_1.isMacOS)() && !(0, utils_1.hasCustomWindowControls)(win)) {\n"
+            "            // Omit a missing height: Electron keeps the fields it isn't given, so\n"
+            "            // a colors-only update must not reset a taller titlebar's buttons.\n"
+            "            // The key is left out rather than set to `undefined`: Electron checks\n"
+            "            // whether each field is present, and today an `undefined` one is only\n"
+            "            // skipped because converting it to an int fails quietly.\n"
+            "            const height = (0, windowState_1.titleBarOverlayHeight)(options.height);\n"
+            "            win.setTitleBarOverlay({\n"
+            "                color: options.color,\n"
+            "                symbolColor: options.symbolColor,\n"
+            "                ...(height !== undefined ? { height } : {}),\n"
+            "            });\n"
+            "        }\n"
+            "    });\n"
+        )
+        ipc_patched = build_asar.patch_ipc_handlers_js(ipc_sample)
+        self.assertIn("getLsBaseUrl", ipc_patched)
+        self.assertIn("parsed.protocol === 'http:'", ipc_patched)
+
+        # 2. preload.js & utils.js: seed flags & attach loader on http://127.0.0.1 (v2.40.0+) and https://127.0.0.1 (v2.38.0-)
+        preload_patched = build_asar.patch_preload_js("const x = 1;\n")
+        self.assertIn("g.location.protocol !== 'http:'", preload_patched)
+
+        utils_sample = (
+            "function createWindow(url, storageManager, options) {\n"
+            "    const skipBootstrapMint = Boolean(options?.partition || options?.navigationPolicy);\n"
+            "    void loadHubWindowUrl(win, url, { skipBootstrapMint });\n"
+            "}\n"
+        )
+        utils_patched = build_asar.patch_utils_js(utils_sample, "0" * 64, 1234)
+        self.assertIn("constants_agy.WINDOW_ORIGIN", utils_patched)
+        self.assertIn("url.startsWith('http://127.0.0.1:')", utils_patched)
+
+        # 3. languageServer.js (v2.40.0 dual HTTP + HTTPS port resolution & restart)
+        ls_sample = (
+            "let _lsStdinIsLiveness = false;\n"
+            "function clearLsProcess() {\n"
+            "    _lsProcess = null;\n"
+            "}\n"
+            "        const logStream = fs.createWriteStream((0, paths_1.getLsLogPath)(), { flags: 'w' });\n"
+            "        _lsProcess = (0, child_process_1.spawn)(spawnCmd, spawnArgs, {\n"
+            "            stdio: ['pipe', 'pipe', 'pipe'],\n"
+            "            env,\n"
+            "        });\n"
+            "        _lsStdinIsLiveness = !!wsl;\n"
+            "        _lsProcess.stdin?.on?.('error', () => {\n"
+            "            // Ignore EPIPE if the child exits before consuming stdin.\n"
+            "        });\n"
+            "        if (hasHostBridgeToken && hostBridgeToken) {\n"
+            "            if (wsl) {\n"
+            "                // `--exit_on_stdin_close` is true: `readHostTokensFromStdin` returns\n"
+            "                // immediately after line 1, and stdin must stay open for liveness.\n"
+            "                _lsProcess.stdin?.write?.(`${hostBridgeToken}\\n`);\n"
+            "            }\n"
+            "            else if (headless) {\n"
+            "                // `--exit_on_stdin_close` is false, and stdin stays open for headless\n"
+            "                // OAuth input: send line 1 + empty line 2 so LS startup does not block.\n"
+            "                _lsProcess.stdin?.write?.(`${hostBridgeToken}\\n\\n`);\n"
+            "            }\n"
+            "            else {\n"
+            "                // Desktop local mode: write hostBridgeToken + empty line 2 and close stdin.\n"
+            "                _lsProcess.stdin?.end?.(`${hostBridgeToken}\\n\\n`);\n"
+            "            }\n"
+            "        }\n"
+            "        else if (!headless && !wsl) {\n"
+            "            // Close stdin immediately — the LS may block waiting for metadata on stdin.\n"
+            "            // In WSL mode stdin must stay open: it is the LS's liveness signal.\n"
+            "            _lsProcess.stdin?.end?.();\n"
+            "        }\n"
+            "        const combined = new stream_1.PassThrough();\n"
+            "        _lsProcess.stdout.pipe(combined, { end: false });\n"
+            "        _lsProcess.stderr.pipe(combined, { end: false });\n"
+            "        // Buffer stderr for crash log extraction (ring buffer)\n"
+            "        const stderrChunks = [];\n"
+            "        let stderrLength = 0;\n"
+            "        _lsProcess.stderr.on('data', (data) => {\n"
+            "            const str = data.toString();\n"
+            "            stderrChunks.push(str);\n"
+            "            stderrLength += str.length;\n"
+            "            while (stderrChunks.length > 0 && stderrLength > MAX_STDERR_BUFFER) {\n"
+            "                stderrLength -= stderrChunks.shift().length;\n"
+            "            }\n"
+            "        });\n"
+            "        let resolved = false;\n"
+            "        let httpPort;\n"
+            "        let httpsPort;\n"
+            "        let logStreamEnded = false;\n"
+            "        const timer = setTimeout(() => {\n"
+            "            if (!resolved) {\n"
+            "                resolved = true;\n"
+            "                reject(new Error(`Timeout: language server did not report its port within ${LS_STARTUP_TIMEOUT_MS / 1000}s`));\n"
+            "            }\n"
+            "        }, LS_STARTUP_TIMEOUT_MS);\n"
+            "        const rl = readline.createInterface({ input: combined, crlfDelay: Infinity });\n"
+            "        rl.on('close', () => {\n"
+            "            if (!logStreamEnded) {\n"
+            "                logStreamEnded = true;\n"
+            "                logStream.end();\n"
+            "            }\n"
+            "        });\n"
+            "        rl.on('line', (line) => {\n"
+            "            if (!logStreamEnded) {\n"
+            "                logStream.write(line + '\\n');\n"
+            "            }\n"
+            "            if (!resolved) {\n"
+            "                const httpsMatch = HTTPS_PORT_PATTERN.exec(line);\n"
+            "                if (httpsMatch) {\n"
+            "                    httpsPort = parseInt(httpsMatch[1], 10);\n"
+            "                }\n"
+            "                const httpMatch = HTTP_PORT_PATTERN.exec(line);\n"
+            "                if (httpMatch) {\n"
+            "                    httpPort = parseInt(httpMatch[1], 10);\n"
+            "                }\n"
+            "                if (httpPort !== undefined && httpsPort !== undefined) {\n"
+            "                    resolved = true;\n"
+            "                    clearTimeout(timer);\n"
+            "                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: httpPort, csrfToken: csrf });\n"
+            "                    resolve({\n"
+            "                        port: httpPort,\n"
+            "                        httpsPort,\n"
+            "                        process: _lsProcess,\n"
+            "                        exitPromise,\n"
+            "                    });\n"
+            "                }\n"
+            "            }\n"
+            "            const authMatch = AUTH_URL_PATTERN.exec(line);\n"
+            "            if (authMatch) {\n"
+            "                console.log('\\n' + '='.repeat(60));\n"
+            "                console.log('  Please visit the following URL to authorize.');\n"
+            "                console.log('  After authorizing, paste the authorization code below.');\n"
+            "                console.log(`  ${authMatch[0]}`);\n"
+            "                console.log('='.repeat(60) + '\\n');\n"
+            "            }\n"
+            "            const openUrl = extractOpenUrl(line);\n"
+            "            if (openUrl) {\n"
+            "                console.log(`Opening URL requested by the language server: ${openUrl}`);\n"
+            "                void electron_1.shell.openExternal(openUrl);\n"
+            "            }\n"
+            "        });\n"
+            "        // Exit promise — resolves whenever the process exits (whether during\n"
+            "        // startup or after). Includes crash stack trace extraction.\n"
+            "        const proc = _lsProcess;\n"
+            "        const exitPromise = new Promise((exitResolve) => {\n"
+            "            proc.on('exit', (code, signal) => {\n"
+            "                if (_lsProcess === proc) {\n"
+            "                    clearLsProcess();\n"
+            "                }\n"
+            "                if (!logStreamEnded) {\n"
+            "                    logStreamEnded = true;\n"
+            "                    logStream.end();\n"
+            "                }\n"
+            "                const fullStderr = stderrChunks.join('');\n"
+            "                const crashStackTrace = extractCrashStackTrace(fullStderr);\n"
+            "                // If we haven't resolved the startup promise yet, reject it.\n"
+            "                if (!resolved) {\n"
+            "                    resolved = true;\n"
+            "                    clearTimeout(timer);\n"
+            "                    reject(new Error(`Language server exited unexpectedly (code=${code}, signal=${signal})`));\n"
+            "                }\n"
+            "                exitResolve({ code, signal, crashStackTrace });\n"
+            "            });\n"
+            "        });\n"
+            "    monitorLsCrashInternal(handle, port, csrf, options);\n"
+            "    void handle.exitPromise.then(async (exitInfo) => {\n"
+            "        clearLsProcess();\n"
+            "            const newHandle = await startLanguageServer(port, csrf, options);\n"
+            "            (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: newHandle.port, csrfToken: csrf });\n"
+            "            if (options.onPortChanged) {\n"
+            "                if (newHandle.httpsPort !== undefined) {\n"
+            "                    options.onPortChanged(newHandle.port, newHandle.httpsPort);\n"
+            "                }\n"
+            "                else {\n"
+            "                    options.onPortChanged(newHandle.port);\n"
+            "                }\n"
+            "            }\n"
+            "            // Recurse\n"
+            "            monitorLsCrashInternal(newHandle, port, csrf, options);\n"
+        )
+        ls_patched = build_asar.patch_language_server_js(ls_sample)
+        self.assertIn("global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;", ls_patched)
+        self.assertIn("httpsPort,", ls_patched)
+        self.assertIn("options.onPortChanged(newHandle.port, newHandle.httpsPort);", ls_patched)
+        self.assertIn("monitorLsCrashInternal(newHandle, newHandle.port, csrf, options);", ls_patched)
+
+        # 4. main.js (v2.40.0 dual-port onPortChanged)
+        main_sample = (
+            "            onPortChanged: (newPort, newHttpsPort) => {\n"
+            "                lsExited = false;\n"
+            "                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();\n"
+            "                (0, captureWindow_1.disposeCaptureWindow)();\n"
+            "                mendelFlagSync?.onPortChanged(newPort);\n"
+            "                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;\n"
+            "                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/`);\n"
+            "                // Main-process ActuatorService streams still dial TLS HTTP/2 until\n"
+            "                // migrated to h2c in a separate change.\n"
+            "                if (newHttpsPort !== undefined) {\n"
+            "                    (0, mainClient_1.mainActuatorClientPortChanged)(newHttpsPort);\n"
+            "                }\n"
+            "                else {\n"
+            "                    console.error('[Main] Language server restart did not report an HTTPS port; main ActuatorClient not updated');\n"
+            "                }\n"
+            "                if (!HEADLESS) {\n"
+            "                    // Hub windows only: aux windows and SSH windows keep their own pages.\n"
+            "                    const windows = (0, utils_1.getLocalHubWindows)();\n"
+            "                    if (windows.length === 0 && pendingDeepLink !== null) {\n"
+            "                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);\n"
+            "                        electron_1.app.focus({ steal: true });\n"
+            "                    }\n"
+            "                    else {\n"
+            "                        for (const win of windows) {\n"
+            "                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();\n"
+            "                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);\n"
+            "                            if (targetUrl) {\n"
+            "                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);\n"
+            "                            }\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n"
+            "            },\n"
+        )
+        main_patched = build_asar.patch_main_js(main_sample)
+        self.assertIn("wc.send('agy:preferences-changed', { lsGeneration: lsGen });", main_patched)
+        self.assertIn("mainActuatorClientPortChanged)(newHttpsPort)", main_patched)
+        self.assertNotIn("setupLocalCertTrust", main_patched)
+
+        # 5. hot_inject.py fail-closed main-process HMAC challenge-response, forged-bridge rejection & URL isolation
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+
+        self.assertIn("agy:verify-hot-inject-target", ipc_patched)
+        self.assertIn("live_hub_session.json", ipc_patched)
+        self.assertIn("verifyHotInjectTarget", preload_patched)
+        self.assertIn("__agyWriteLiveHubSession", ls_patched)
+        self.assertIn("__agyWriteLiveHubSession", main_patched)
+
+        self.assertTrue(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1:54321/"))
+        self.assertTrue(hot_inject.is_valid_loopback_hub_url("https://127.0.0.1:54321/chat"))
+        self.assertTrue(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1:54321/", expected_origin="http://127.0.0.1:54321"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1:4567@external.invalid/"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("https://127.0.0.1:4567@external.invalid/"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1:54321/", expected_origin="http://127.0.0.1:54322"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1:54321/", expected_origin="https://127.0.0.1:54321"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("http://localhost:54321/"))
+        self.assertFalse(hot_inject.is_valid_loopback_hub_url("http://127.0.0.1/"))
+
+        with tempfile.TemporaryDirectory() as td:
+            rt_dir = Path(td)
+            loader_file = rt_dir / "agy-enhance-loader.js"
+            loader_file.write_text("globalThis.__AGY_RAN = true;", encoding="utf-8")
+            port_file = rt_dir / "DevToolsActivePort"
+            port_file.write_text("9222\n/devtools/browser/test\n", encoding="utf-8")
+
+            fake_targets = [
+                {"type": "page", "title": "userinfo", "url": "http://127.0.0.1:54321@external.invalid/", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1"},
+                {"type": "page", "title": "ssh-loopback", "url": "http://127.0.0.1:9999/", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/2"},
+                {"type": "webview", "title": "guest", "url": "http://127.0.0.1:54321/", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/3"},
+                {"type": "page", "title": "forged-or-hub", "url": "http://127.0.0.1:54321/chat", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/4"},
+            ]
+
+            class _FakeResp:
+                def __init__(self, payload: bytes):
+                    self._p = payload
+                def read(self) -> bytes:
+                    return self._p
+
+            # 5a. Missing live_hub_session.json -> fails closed with zero CDP calls
+            with mock.patch.dict(os.environ, {"AGY_ENHANCE_DIR": str(rt_dir)}), \
+                 mock.patch.object(hot_inject.urllib.request, "urlopen", return_value=_FakeResp(json.dumps(fake_targets).encode())), \
+                 mock.patch.object(hot_inject, "cdp_eval") as m_eval:
+                self.assertEqual(hot_inject.hot_inject_running_windows(loader_file, devtools_port_file=port_file, session_dir=rt_dir), [])
+                self.assertEqual(m_eval.call_count, 0)
+
+            # Write authoritative main-process session
+            nonce = "a1b2c3d4" * 8
+            (rt_dir / "live_hub_session.json").write_text(
+                json.dumps({"pid": 1234, "origin": "http://127.0.0.1:54321", "port": 54321, "nonce": nonce}),
+                encoding="utf-8",
+            )
+
+            # 5b. Forged page bridge (ASCII fake mac AND non-ASCII 64x '☃' mac) -> skipped cleanly without TypeError, subsequent window still processed
+            three_pages = fake_targets + [
+                {"type": "page", "title": "forged-ascii", "url": "http://127.0.0.1:54321/chat-ascii", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/5"},
+                {"type": "page", "title": "real-hub-2", "url": "http://127.0.0.1:54321/chat2", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/6"},
+            ]
+            forged_calls: list[tuple[str, str]] = []
+            import re as _re
+            def _forged_then_valid_cdp(_port, ws_path, _req_id, expr):
+                forged_calls.append((ws_path, expr))
+                if ws_path == "/devtools/page/4":
+                    return {"result": {"result": {"value": {"ok": True, "origin": "http://127.0.0.1:54321", "mac": "☃" * 64}}}}
+                if ws_path == "/devtools/page/5":
+                    return {"result": {"result": {"value": {"ok": True, "origin": "http://127.0.0.1:54321", "mac": "0" * 64}}}}
+                m_ch = _re.search(r'verifyHotInjectTarget\("([0-9a-f]+)"\)', expr)
+                if m_ch:
+                    ch = m_ch.group(1)
+                    mac = hot_inject.compute_hot_inject_mac(nonce, "http://127.0.0.1:54321", ch)
+                    return {"result": {"result": {"value": {"ok": True, "origin": "http://127.0.0.1:54321", "mac": mac}}}}
+                return {"result": {"result": {"value": {"status": "ready"}}}}
+
+            with mock.patch.object(hot_inject.urllib.request, "urlopen", return_value=_FakeResp(json.dumps(three_pages).encode())), \
+                 mock.patch.object(hot_inject, "cdp_eval", side_effect=_forged_then_valid_cdp):
+                res_mix = hot_inject.hot_inject_running_windows(loader_file, devtools_port_file=port_file, session_dir=rt_dir)
+                self.assertEqual(len(res_mix), 3)
+                self.assertEqual(res_mix[0]["receipt"], {"status": "skipped", "reason": "main-process-hmac-failed"})
+                self.assertEqual(res_mix[1]["receipt"], {"status": "skipped", "reason": "main-process-hmac-failed"})
+                self.assertEqual(res_mix[2]["receipt"], {"status": "ready"})
+                # page/4 (non-ASCII MAC) & page/5 (wrong ASCII MAC) only saw Phase 1; page/6 completed Phase 1 + Phase 2
+                for bad_path in ("/devtools/page/4", "/devtools/page/5"):
+                    bad_calls = [e for pth, e in forged_calls if pth == bad_path]
+                    self.assertEqual(len(bad_calls), 1)
+                    self.assertNotIn("dispose()", bad_calls[0])
+                    self.assertNotIn("__AGY_RAN", bad_calls[0])
+                p6_calls = [e for pth, e in forged_calls if pth == "/devtools/page/6"]
+                self.assertEqual(len(p6_calls), 2)
+                self.assertIn("verifyHotInjectTarget", p6_calls[0])
+                self.assertIn("dispose()", p6_calls[1])
+                self.assertIn("__AGY_RAN", p6_calls[1])
+
+            # 5c. Default desktop session (AGY_ENHANCE_DIR) + custom CLI --runtime-dir (even with stale session file in custom_rt)
+            custom_rt = Path(td) / "custom_cli_rt"
+            custom_rt.mkdir()
+            custom_loader = custom_rt / "agy-enhance-loader.js"
+            custom_loader.write_text("globalThis.__AGY_CUSTOM_RAN = true;", encoding="utf-8")
+            (custom_rt / "live_hub_session.json").write_text(
+                json.dumps({"pid": 9999, "origin": "http://127.0.0.1:11111", "port": 11111, "nonce": "f" * 64}),
+                encoding="utf-8",
+            )
+            auth_calls: list[tuple[str, str]] = []
+            def _auth_cdp(_port, ws_path, _req_id, expr):
+                auth_calls.append((ws_path, expr))
+                m_ch = _re.search(r'verifyHotInjectTarget\("([0-9a-f]+)"\)', expr)
+                if m_ch:
+                    ch = m_ch.group(1)
+                    mac = hot_inject.compute_hot_inject_mac(nonce, "http://127.0.0.1:54321", ch)
+                    return {"result": {"result": {"value": {"ok": True, "origin": "http://127.0.0.1:54321", "mac": mac}}}}
+                return {"result": {"result": {"value": {"status": "ready"}}}}
+
+            with mock.patch.dict(os.environ, {"AGY_ENHANCE_DIR": str(rt_dir)}), \
+                 mock.patch.object(hot_inject.urllib.request, "urlopen", return_value=_FakeResp(json.dumps(fake_targets).encode())), \
+                 mock.patch.object(hot_inject, "cdp_eval", side_effect=_auth_cdp):
+                res_custom = hot_inject.hot_inject_running_windows(custom_loader, devtools_port_file=port_file)
+                self.assertEqual(len(res_custom), 1)
+                self.assertEqual(res_custom[0]["receipt"], {"status": "ready"})
+                self.assertEqual(len(auth_calls), 2)
+                self.assertIn("__AGY_CUSTOM_RAN", auth_calls[1][1])
+
+    def test_v240_go_h2_site1_site2_site15_site16_site17_site20_site21_and_cpu(self) -> None:
+        import platform
+        import struct
+        from src import build_ls, patch_sites
+
+        # 1. Site 1 (Transport.protocols +0xb0) & Site 2 (http2.setConfigDefaults 23B client/server split)
+        f1_off = 0x100
+        f1_body = bytearray(b"\x90" * 64)
+        f1_body[16:26] = bytes.fromhex("4883b8b000000000756e")
+        f2_off = 0x200
+        f2_body = bytearray(b"\x90" * 96)
+        # Put server-branch 0x100000 earlier (followed by jmp, NOT PingTimeout tail) to prove non-misalignment
+        f2_body[8:18] = patch_sites.H2_PING_CTX + bytes.fromhex("eb1d")
+        f2_body[32:40] = patch_sites.H2_PING_CTX_V240
+        f2_body[40:63] = patch_sites.H2_PING_ORIG_V240
+        img_h2 = bytearray(b"\x00" * 0x300)
+        img_h2[f1_off : f1_off + len(f1_body)] = f1_body
+        img_h2[f2_off : f2_off + len(f2_body)] = f2_body
+        h2_funcs = {
+            "net/http.(*Transport).protocols": (f1_off, len(f1_body)),
+            "net/http/internal/http2.setConfigDefaults": (f2_off, len(f2_body)),
+        }
+        h2_p1 = patch_sites.locate_h2ping_sites(bytes(img_h2), h2_funcs)
+        self.assertEqual(len(h2_p1), 2)
+        self.assertEqual(h2_p1[0][1:], (f1_off + 24, bytes.fromhex("756e"), bytes.fromhex("9090")))
+        self.assertEqual(h2_p1[1][1:], (f2_off + 40, patch_sites.H2_PING_ORIG_V240, patch_sites.H2_PING_PATCH_V240))
+        img_h2_p = bytearray(img_h2)
+        for _, off, before, after in h2_p1:
+            img_h2_p[off : off + len(after)] = after
+        h2_p2 = patch_sites.locate_h2ping_sites(bytes(img_h2_p), h2_funcs)
+        self.assertEqual(h2_p2, h2_p1)
+
+        # Negative: broken Site 2 tail after 0x4000 -> raises
+        bad_h2 = bytearray(img_h2)
+        bad_h2[f2_off + 40 : f2_off + 63] = b"\x90" * 23
+        with self.assertRaises(RuntimeError):
+            patch_sites.locate_h2ping_sites(bytes(bad_h2), h2_funcs)
+
+        # 2. Site 15 (v2.39.0+ / v2.40.0+ / CLI v1.5.27+ 58B block: rbx@[rsp+0x60], rcx=cmdSpec, join@+163)
+        nt_off = 0x40
+        rtl_sym = "google3/third_party/jetski/cortex/handlers/handlers.(*RunCommandHandler).runTaskListeners"
+        rtl239_orig = bytes.fromhex(
+            "4885db0f849a000000488bb424b0020000488b3e4885ff747a"
+            "488bbf980000004885ff7469803f007510"
+            "4885c9bf0000000041b801000000eb77"
+        )
+        rtl239_tp = bytes.fromhex("4869c300ca9a3be8")
+        rtl239_join = bytes.fromhex("4885c9bf0000000041b801000000")
+        rtl_fn_off = 0x100
+        rtl_pos = 0x20
+        rtl_buf = bytearray(b"\x90" * 0x240)
+        rtl_buf[rtl_pos : rtl_pos + 58] = rtl239_orig
+        call_rel_pos = rtl_pos + 58 + len(rtl239_tp)
+        rtl_buf[rtl_pos + 58 : call_rel_pos] = rtl239_tp
+        rtl_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", nt_off - (rtl_fn_off + call_rel_pos + 4))
+        rtl_buf[rtl_pos + 163 : rtl_pos + 163 + len(rtl239_join)] = rtl239_join
+        rtl_funcs = {"time.NewTimer": (nt_off, 16), rtl_sym: (rtl_fn_off, len(rtl_buf))}
+        # Negative: missing time.NewTimer rejected
+        self.assertEqual(
+            patch_sites.locate_bg_task_timeout_sites(bytes(b"\x00" * rtl_fn_off + rtl_buf), {rtl_sym: (rtl_fn_off, len(rtl_buf))}),
+            [],
+        )
+        # Positive Pass 1 & Pass 2 lossless round-trip
+        rtl_img = bytearray(b"\x00" * rtl_fn_off) + rtl_buf
+        rtl_p1 = patch_sites.locate_bg_task_timeout_sites(bytes(rtl_img), rtl_funcs)
+        self.assertEqual(len(rtl_p1), 1)
+        self.assertEqual(rtl_p1[0][1], rtl_fn_off + rtl_pos)
+        self.assertEqual(rtl_p1[0][2], rtl239_orig)
+        rtl239_patch = rtl_p1[0][3]
+        self.assertEqual(len(rtl239_patch), 58)
+        rtl_img[rtl_fn_off + rtl_pos : rtl_fn_off + rtl_pos + 58] = rtl239_patch
+        self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(rtl_img), rtl_funcs), rtl_p1)
+
+        # 3. Site 16 Pass-2 exact offset derivation from (*RunCommandTool).ParameterSchema (0x50 / 0x48 / 0x28)
+        wib_sym = "google3/third_party/oneharness/internal/tools/tools.(*runningCommand).waitInBackground"
+        ps_sym = "google3/third_party/oneharness/internal/tools/tools.(*RunCommandTool).ParameterSchema"
+        sub_sym = "google3/third_party/jetski/cortex/agent_state_component/agent_state_component.(*AgentState).SubagentsAndTasksIdle"
+        wib_fn_off = 0x100
+        ps_fn_off = 0x300
+        for off_hex in ("50", "48", "28"):
+            wib_orig = bytes.fromhex(
+                "488b8c2428020000"
+                f"488b59088403488b31807e{off_hex}00740c31d2bb01000000e98d000000"
+                "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
+                "4885d27f0931d2bb01000000eb5b4889d0"
+            )
+            wib_buf = bytearray(b"\x90" * 0x180)
+            wib_buf[0x20 : 0x20 + 88] = wib_orig
+            wib_buf[0x20 + 88] = 0xE8
+            wib_buf[0x20 + 89 : 0x20 + 93] = struct.pack("<i", nt_off - (wib_fn_off + 0x20 + 93))
+            wib_buf[0x20 + 169 : 0x20 + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+            ps_buf = bytes.fromhex(f"48898424c80200000fb670{off_hex}4084f60f8421010000")
+            img_w = bytearray(b"\x00" * 0x400)
+            img_w[wib_fn_off : wib_fn_off + len(wib_buf)] = wib_buf
+            img_w[ps_fn_off : ps_fn_off + len(ps_buf)] = ps_buf
+            # Deliberately include SubagentsAndTasksIdle so old heuristic would wrongly force 0x48
+            w_funcs = {
+                "time.NewTimer": (nt_off, 16),
+                wib_sym: (wib_fn_off, len(wib_buf)),
+                ps_sym: (ps_fn_off, len(ps_buf)),
+                sub_sym: (0x80, 16),
+            }
+            wp1 = patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs)
+            self.assertEqual(len(wp1), 1, off_hex)
+            self.assertEqual(wp1[0][2], wib_orig, off_hex)
+            img_w[wib_fn_off + 0x20 : wib_fn_off + 0x20 + 88] = wp1[0][3]
+            wp2 = patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs)
+            self.assertEqual(wp2, wp1, f"Pass-2 rollback mismatch for ParameterSchema +0x{off_hex}")
+
+            # Negative: missing or ambiguous ParameterSchema on patched Site 16 MUST fail closed (no guessing 0x48!)
+            w_funcs_no_ps = {"time.NewTimer": (nt_off, 16), wib_sym: (wib_fn_off, len(wib_buf)), sub_sym: (0x80, 16)}
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs_no_ps), [], f"no-ps {off_hex}")
+            ambig_ps = bytes.fromhex("0fb670504084f60fb670484084f6")
+            img_ambig = bytearray(img_w)
+            img_ambig[ps_fn_off : ps_fn_off + len(ambig_ps)] = ambig_ps
+            w_funcs_ambig = dict(w_funcs, **{ps_sym: (ps_fn_off, len(ambig_ps))})
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_ambig), w_funcs_ambig), [], f"ambig-ps {off_hex}")
+
+        # 3b. Site 22 v2.27.0 (+0x10 MaxTokenLimit) locator & Pass-2 round-trip
+        clamp_sym = "google3/third_party/jetski/cortex/utils/utils.ClampCheckpointConfigForModelInfo"
+        s22_v227_orig = bytes.fromhex("83781000751c486353144881fa409c00007f0531d290eb074881c2c063ffff895010")
+        s22_v227_img = bytearray(b"\x90" * 128)
+        s22_v227_img[32 : 32 + 34] = s22_v227_orig
+        s22_v227_p1 = [
+            s for s in patch_sites.locate_1m_context_sites(bytes(s22_v227_img), {clamp_sym: (16, 96)}) if "Site 22" in s[0]
+        ]
+        self.assertEqual(len(s22_v227_p1), 1)
+        self.assertEqual(s22_v227_p1[0][1], 32)
+        self.assertEqual(s22_v227_p1[0][2], s22_v227_orig)
+        s22_v227_patch = s22_v227_p1[0][3]
+        s22_v227_img[32 : 32 + 34] = s22_v227_patch
+        s22_v227_p2 = [
+            s for s in patch_sites.locate_1m_context_sites(bytes(s22_v227_img), {clamp_sym: (16, 96)}) if "Site 22" in s[0]
+        ]
+        self.assertEqual(s22_v227_p2, s22_v227_p1)
+
+        # 4. Site 17 shared newRefreshingTokenSource (rbx) & CLI newUnifiedBase (rsi)
+        ns_5m = struct.pack("<Q", 300_000_000_000)
+        ns_20m = struct.pack("<Q", 1_200_000_000_000)
+        nrts_sym = "google3/third_party/jetski/language_server/code_assist_client/codeassistclient.newRefreshingTokenSource"
+        nub_sym = "google3/third_party/jetski/language_server/code_assist_client/codeassistclient.newUnifiedBase"
+        nrts_seq = b"\x48\x89\x41\x10\x48\xbb" + ns_5m + b"\x48\x89\x59\x18"
+        nub_seq = b"\x48\x89\x41\x10\x48\xbe" + ns_5m + b"\x48\x89\x71\x18"
+        img_oa = bytearray(b"\x90" * 0x100)
+        img_oa[0x20 : 0x20 + len(nrts_seq)] = nrts_seq
+        img_oa[0x80 : 0x80 + len(nub_seq)] = nub_seq
+        oa_funcs = {nrts_sym: (0x10, 0x50), nub_sym: (0x70, 0x50)}
+        oa_p1 = patch_sites.locate_oauth_token_sites(bytes(img_oa), oa_funcs)
+        self.assertEqual(len(oa_p1), 2)
+        for _, off, before, after in oa_p1:
+            self.assertIn(ns_5m, before)
+            self.assertIn(ns_20m, after)
+            img_oa[off : off + len(after)] = after
+        self.assertEqual(patch_sites.locate_oauth_token_sites(bytes(img_oa), oa_funcs), oa_p1)
+
+        # 5. Site 20 & Site 21 (v2.40.0 + v2.39.0/CLI v1.5.27 near-branch variants & CALL callee guard)
+        mw2_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2"
+        mwr_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2.1-range1"
+        for tag, mw2_hex, mwr_tail_hex in (
+            ("v2.40.0", "0fb654242e84d2745b488b8424e8000000", "488b542460803a000f85b300000084c00f84ab000000"),
+            ("v2.39.0", "0fb654242e84d27454488b842418010000", "488b542470803a000f85b400000084c00f84ac000000"),
+        ):
+            img_m = bytearray(b"\x90" * 0x240)
+            mw2_bytes = bytes.fromhex(mw2_hex)
+            mwr_tail = bytes.fromhex(mwr_tail_hex)
+            img_m[0x100 : 0x100 + len(mw2_bytes)] = mw2_bytes
+            mwr_call_abs = 0x180
+            img_m[mwr_call_abs] = 0xE8
+            img_m[mwr_call_abs + 1 : mwr_call_abs + 5] = struct.pack("<i", 0x40 - (mwr_call_abs + 5))
+            img_m[mwr_call_abs + 5 : mwr_call_abs + 5 + len(mwr_tail)] = mwr_tail
+            m_funcs = {sub_sym: (0x40, 16), mw2_sym: (0xE0, 0x60), mwr_sym: (0x160, 0x80)}
+            mp1 = patch_sites.locate_bg_task_timeout_sites(bytes(img_m), m_funcs)
+            self.assertEqual(len(mp1), 2, tag)
+            for _, off, before, after in mp1:
+                img_m[off : off + len(after)] = after
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_m), m_funcs), mp1, tag)
+            # Negative: wrong CALL callee in Site 21 -> Site 21 rejected (only Site 20 remains)
+            bad_m = bytearray(b"\x90" * 0x240)
+            bad_m[0x100 : 0x100 + len(mw2_bytes)] = mw2_bytes
+            bad_m[mwr_call_abs] = 0xE8
+            bad_m[mwr_call_abs + 1 : mwr_call_abs + 5] = struct.pack("<i", 0x60 - (mwr_call_abs + 5))
+            bad_m[mwr_call_abs + 5 : mwr_call_abs + 5 + len(mwr_tail)] = mwr_tail
+            self.assertEqual(len(patch_sites.locate_bg_task_timeout_sites(bytes(bad_m), m_funcs)), 1, tag)
+            # Negative: missing SubagentsAndTasksIdle/IsRunning symbol -> Site 21 rejected in BOTH unpatched & patched states
+            m_funcs_no_idle = {mw2_sym: (0xE0, 0x60), mwr_sym: (0x160, 0x80)}
+            self.assertEqual(len(patch_sites.locate_bg_task_timeout_sites(bytes(bad_m), m_funcs_no_idle)), 1, f"{tag} no-idle unpatched")
+            self.assertEqual(len(patch_sites.locate_bg_task_timeout_sites(bytes(img_m), m_funcs_no_idle)), 1, f"{tag} no-idle patched")
+            # Negative: Site 20 duplicate identical & mixed orig+patch candidates -> Site 20 rejected
+            dup_mw2 = bytearray(b"\x90" * 0x100)
+            dup_mw2[0x20 : 0x20 + len(mw2_bytes)] = mw2_bytes
+            dup_mw2[0x60 : 0x60 + len(mw2_bytes)] = mw2_bytes
+            self.assertEqual(
+                patch_sites.locate_bg_task_timeout_sites(bytes(dup_mw2), {mw2_sym: (0x10, 0xE0)}),
+                [],
+                f"{tag} site20 dup",
+            )
+            mw2_patched_bytes = mp1[0][3] if "func2 (" in mp1[0][0] else mp1[1][3]
+            dup_mw2[0x60 : 0x60 + len(mw2_patched_bytes)] = mw2_patched_bytes
+            self.assertEqual(
+                patch_sites.locate_bg_task_timeout_sites(bytes(dup_mw2), {mw2_sym: (0x10, 0xE0)}),
+                [],
+                f"{tag} site20 mixed dup",
+            )
+
+        # 6. build_ls.py Windows PE named-site fail-closed guardrail present
+        bls_src = Path(build_ls.__file__).read_text(encoding="utf-8")
+        self.assertIn("Expected all 5 bg task timeout & wakeup FSM sites", bls_src)
+        self.assertIn("codeassistclient.newRefreshingTokenSource", bls_src)
+
+        # 7. Real x86_64 CPU execution of v2.40.0 Site 2 (23B) and Site 15 (58B rbx/[rsp+0x60])
+        if sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64"):
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            kernel32.VirtualAlloc.restype = ctypes.c_void_p
+            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            kernel32.VirtualFree.restype = ctypes.c_int
+
+            # 7a. Site 2 (23B H2_PING_PATCH_V240) sets [rax+0x38]=20s & [rax+0x40]=80s
+            s2_code = bytes.fromhex("4889c8") + h2_p1[1][3]
+            mem_s2 = kernel32.VirtualAlloc(None, len(s2_code), 0x3000, 0x40)
+            self.assertTrue(mem_s2)
+            try:
+                ctypes.memmove(mem_s2, s2_code, len(s2_code))
+                fn_s2 = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(mem_s2)
+                for init_idle, init_ping in ((0, 0), (0, 15_000_000_000), (5_000_000_000, 10_000_000_000)):
+                    cfg = (ctypes.c_uint64 * 10)()
+                    cfg[7] = init_idle
+                    cfg[8] = init_ping
+                    fn_s2(ctypes.byref(cfg))
+                    self.assertEqual(cfg[7], 20_000_000_000)
+                    self.assertEqual(cfg[8], 80_000_000_000)
+            finally:
+                kernel32.VirtualFree(mem_s2, 0, 0x8000)
+
+            # 7b. Site 15 (58B rtl239_patch: rbx=timeoutSec@[rsp+0x60], rcx=cmdSpec, join@+163)
+            sentinels = (0x1111222233334444, 0x2222333344445555, 0x3333444455556666, 0x4444555566667777)
+            prologue = (
+                bytes.fromhex("53564154415541564881eca00000004d89c64889cb4889d148895c2460")
+                + b"".join(
+                    bytes.fromhex(op) + struct.pack("<Q", val)
+                    for op, val in zip(("49ba", "49bb", "49bc", "49bd"), sentinels)
+                )
+            )
+            epilogue = bytes.fromhex(
+                "49895e08488b442460498946104d8956184d895e204d8966284d896e30"
+                "4881c4a0000000415e415d415c5e5bc3"
+            )
+            region = bytearray(b"\xcc" * 256)
+            region[0:58] = rtl239_patch
+            region[58:70] = bytes.fromhex("49c70601000000e9") + struct.pack("<i", 244 - 58)
+            region[163:175] = bytes.fromhex("49c70602000000e9") + struct.pack("<i", 244 - 163)
+            s15_code = prologue + bytes(region) + epilogue
+            mem_s15 = kernel32.VirtualAlloc(None, len(s15_code), 0x3000, 0x40)
+            self.assertTrue(mem_s15)
+            try:
+                ctypes.memmove(mem_s15, s15_code, len(s15_code))
+                fn_s15 = ctypes.CFUNCTYPE(None, ctypes.c_int64, ctypes.c_uint64, ctypes.c_void_p)(mem_s15)
+                cmd_nd = (ctypes.c_uint8 * 0x70)()
+                cmd_nd[0x68] = 0
+                cmd_d = (ctypes.c_uint8 * 0x70)()
+                cmd_d[0x68] = 1
+                out_arr = (ctypes.c_uint64 * 7)()
+                for t_in, ptr, exp_br, exp_reg, exp_slot in (
+                    (120, 0, 1, 120, 120),
+                    (120, ctypes.addressof(cmd_d), 1, 120, 120),
+                    (120, ctypes.addressof(cmd_nd), 1, 120, 120),
+                    (0, 0, 2, 0, 0),
+                    (-5, 0, 2, (-5) & ((1 << 64) - 1), (-5) & ((1 << 64) - 1)),
+                    (0, ctypes.addressof(cmd_d), 2, 0, 0),
+                    (-5, ctypes.addressof(cmd_d), 2, (-5) & ((1 << 64) - 1), (-5) & ((1 << 64) - 1)),
+                    (0, ctypes.addressof(cmd_nd), 1, 60, 60),
+                    (-5, ctypes.addressof(cmd_nd), 1, 60, 60),
+                ):
+                    fn_s15(t_in, ptr, ctypes.byref(out_arr))
+                    self.assertEqual(out_arr[0], exp_br)
+                    self.assertEqual(out_arr[1], exp_reg)
+                    self.assertEqual(out_arr[2], exp_slot)
+                    self.assertEqual(tuple(out_arr[3:7]), sentinels)
+            finally:
+                kernel32.VirtualFree(mem_s15, 0, 0x8000)
+
+            # 7c. Site 22 v2.27.0 (+0x10 MaxTokenLimit 34B) real x64 CPU floor verification
+            # Prologue saves rbx/rdi, sets [rsp+0x10]=init_lim, [rsp+0x34]=max_in, rax=rsp, rbx=rsp+0x20
+            s22_pro = bytes.fromhex("53574883ec4089542410894c24344889e0488d5c2420")
+            s22_epi = bytes.fromhex("8b4424104883c4405f5bc3")
+            s22_code = s22_pro + s22_v227_patch + s22_epi
+            mem_s22 = kernel32.VirtualAlloc(None, len(s22_code), 0x3000, 0x40)
+            self.assertTrue(mem_s22)
+            try:
+                ctypes.memmove(mem_s22, s22_code, len(s22_code))
+                fn_s22 = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32)(mem_s22)
+                for max_in, init_lim, exp_lim in (
+                    (1_048_576, 0, 983_040),
+                    (1_048_576, 256_000, 983_040),
+                    (1_048_576, 512_000, 983_040),
+                    (1_048_576, 786_432, 983_040),
+                    (1_048_576, 1_000_000, 1_000_000),
+                    (200_000, 0, 200_000),
+                    (200_000, 180_000, 180_000),
+                ):
+                    self.assertEqual(fn_s22(max_in, init_lim), exp_lim, f"v2.27 Site 22 ({max_in}, {init_lim})")
+            finally:
+                kernel32.VirtualFree(mem_s22, 0, 0x8000)
 
 
 if __name__ == "__main__":
