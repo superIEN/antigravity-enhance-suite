@@ -256,6 +256,11 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });"""
 
+    old_overlay_v241 = """    // Kept registered as a no-op for older renderers: every Hub window now
+    // either uses macOS traffic lights or draws its own window controls in the
+    // page, so no window has a native caption-button overlay.
+    electron_1.ipcMain.handle('window:set-title-bar-overlay', async () => { });"""
+
     old_overlay_v232 = """    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (event, options) => {
         const win = getTargetHubWindow(event?.sender);
         if (win && process.platform === 'win32') {
@@ -267,7 +272,7 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });"""
 
-    new_overlay = """    const languageServer_agy_ipc = require('./languageServer');
+    agy_ipc_header = """    const languageServer_agy_ipc = require('./languageServer');
 
     function isTrustedAgySender(_event) {
         if (!_event || !_event.sender || _event.sender.isDestroyed()) return null;
@@ -314,7 +319,9 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     }
 
-    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (_event, options) => {
+"""
+
+    overlay_handler_legacy = """    electron_1.ipcMain.handle('window:set-title-bar-overlay', async (_event, options) => {
         const win = isTrustedAgySender(_event) || (
             typeof remoteWindowSecurity_1 !== 'undefined' &&
             typeof remoteWindowSecurity_1.isRemoteContents === 'function' &&
@@ -360,7 +367,9 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });
 
-    // Antigravity v3.6.0-macos-merged Single-Writer Preference Service (Disk-First Commit + Optimistic Concurrency)
+"""
+
+    agy_ipc_services = """    // Antigravity v3.6.0-macos-merged Single-Writer Preference Service (Disk-First Commit + Optimistic Concurrency)
     const path = require('path');
     const os_agy = require('os');
     const fsSync = require('fs');
@@ -611,6 +620,12 @@ def patch_ipc_handlers_js(code: str) -> str:
         }
     });"""
 
+    new_overlay = agy_ipc_header + overlay_handler_legacy + agy_ipc_services
+    new_overlay_v241 = agy_ipc_header + old_overlay_v241 + "\n\n" + agy_ipc_services
+
+    if old_overlay_v241 in code:
+        assert code.count(old_overlay_v241) == 1, "ipcHandlers.js v2.41.1 window:set-title-bar-overlay anchor not unique"
+        return code.replace(old_overlay_v241, new_overlay_v241, 1)
     if old_overlay_v237 in code:
         return code.replace(old_overlay_v237, new_overlay, 1)
     if old_overlay_v235 in code:
@@ -1556,7 +1571,38 @@ function terminateChildBounded(child, graceMs = 3000) {
         1,
     )
 
-    if old_spawn_block_v240 in code:
+    old_spawn_block_v241 = old_spawn_block_v234.replace(
+        """                const m = PORT_PATTERN.exec(line);
+                if (m) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(m[1], 10);""",
+        """                const httpMatch = HTTP_PORT_PATTERN.exec(line);
+                if (httpMatch) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(httpMatch[1], 10);""",
+        1,
+    )
+
+    new_spawn_block_v241 = new_spawn_block_v234.replace(
+        """                const m = PORT_PATTERN.exec(line);
+                if (m) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(m[1], 10);""",
+        """                const httpMatch = HTTP_PORT_PATTERN.exec(line);
+                if (httpMatch) {
+                    resolved = true;
+                    clearTimeout(timer);
+                    const actualPort = parseInt(httpMatch[1], 10);""",
+        1,
+    )
+
+    if old_spawn_block_v241 in code:
+        assert code.count(old_spawn_block_v241) == 1, "languageServer.js v2.41.1 spawn block anchor not unique"
+        code = code.replace(old_spawn_block_v241, new_spawn_block_v241, 1)
+    elif old_spawn_block_v240 in code:
         code = code.replace(old_spawn_block_v240, new_spawn_block_v240, 1)
     elif old_spawn_block_v234 in code:
         code = code.replace(old_spawn_block_v234, new_spawn_block_v234, 1)
@@ -1957,6 +2003,74 @@ def patch_main_js(code: str) -> str:
                 }
             },"""
 
+    old_port_cb_v241 = """            onPortChanged: (newPort) => {
+                lsExited = false;
+                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
+                (0, captureWindow_1.disposeCaptureWindow)();
+                mendelFlagSync?.onPortChanged(newPort);
+                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
+                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/`);
+                (0, mainClient_1.mainActuatorClientPortChanged)(newPort);
+                if (!HEADLESS) {
+                    // Hub windows only: aux windows and SSH windows keep their own pages.
+                    const windows = (0, utils_1.getLocalHubWindows)();
+                    if (windows.length === 0 && pendingDeepLink !== null) {
+                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
+                        electron_1.app.focus({ steal: true });
+                    }
+                    else {
+                        for (const win of windows) {
+                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();
+                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);
+                            if (targetUrl) {
+                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);
+                            }
+                        }
+                    }
+                }
+            },"""
+
+    new_port_cb_v241 = """            onPortChanged: (newPort) => {
+                lsExited = false;
+                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
+                (0, captureWindow_1.disposeCaptureWindow)();
+                mendelFlagSync?.onPortChanged(newPort);
+                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
+                const lsGen = global.__agyLsGeneration || 1;
+                global.__agyLastPort = newPort;
+                try { global.__agyWriteLiveHubSession?.(newPort); } catch {}
+                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/ (gen=${lsGen})`);
+                (0, mainClient_1.mainActuatorClientPortChanged)(newPort);
+                if (!HEADLESS) {
+                    // Hub windows only: aux windows and SSH windows keep their own pages.
+                    const windows = (0, utils_1.getLocalHubWindows)();
+                    for (const w of windows) {
+                        if (w && !w.isDestroyed?.()) {
+                            const wc = (0, utils_1.getHubWebContents)(w) || w.webContents;
+                            if (wc && !wc.isDestroyed?.()) {
+                                wc.send('agy:preferences-changed', { lsGeneration: lsGen });
+                            }
+                        }
+                    }
+                    if (windows.length === 0 && pendingDeepLink !== null) {
+                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
+                        electron_1.app.focus({ steal: true });
+                    }
+                    else {
+                        for (const win of windows) {
+                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();
+                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);
+                            if (targetUrl) {
+                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);
+                            }
+                        }
+                    }
+                }
+            },"""
+
+    if old_port_cb_v241 in code:
+        assert code.count(old_port_cb_v241) == 1, "main.js v2.41.1 onPortChanged anchor not unique"
+        return code.replace(old_port_cb_v241, new_port_cb_v241, 1)
     if old_port_cb_v240 in code:
         return code.replace(old_port_cb_v240, new_port_cb_v240, 1)
     if old_port_cb_v235 in code:

@@ -191,6 +191,16 @@ def build_and_verify_ls(orig_ls_path: Path, candidate_ls_path: Path) -> dict:
         raise RuntimeError("Site 22 (ClampCheckpointConfigForModelInfo) must be located on Windows PE")
     if not any("Site 23" in s[0] for s in base_sites):
         raise RuntimeError("Site 23 (TruncationDecorator.truncateIfTooLarge) must be located on Windows PE")
+    has_native_two_slash_fix = any(k.endswith("/fs.normalizeTwoSlashWindowsDriveURI") for k in funcs)
+    has_windows_uri_parser = any(
+        k.endswith("/local.pathFromFile") or k.endswith("/local.(*WindowsFS).pathFromFileURI")
+        for k in funcs
+    )
+    if has_windows_uri_parser and not has_native_two_slash_fix:
+        if not any("pathFromFile" in s[0] for s in base_sites):
+            raise RuntimeError(
+                "Site 11 (Windows 2-slash file://D:/ URI fix) must be located when native normalizeTwoSlashWindowsDriveURI is absent"
+            )
     for name, off, before, after in base_sites:
         cur = bytes(raw[off : off + len(before)])
         if not _is_valid_site_state(name, cur, before, after):

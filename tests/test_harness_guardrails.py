@@ -2712,5 +2712,308 @@ class V240AdaptationTests(unittest.TestCase):
                 kernel32.VirtualFree(mem_s22, 0, 0x8000)
 
 
+class V241AdaptationTests(unittest.TestCase):
+    """Regression tests for Antigravity Desktop v2.41.1+ host cleanup and Go Site 16 / Site 11 guardrails."""
+
+    def test_v241_asar_noop_overlay_single_http_ls_and_main_port_cb(self) -> None:
+        from src import build_asar
+
+        # 1. ipcHandlers.js (v2.41.1 no-op window:set-title-bar-overlay must stay a no-op without setTitleBarOverlay/windowState_1)
+        ipc_sample = (
+            "    // Window\n"
+            "    // Kept registered as a no-op for older renderers: every Hub window now\n"
+            "    // either uses macOS traffic lights or draws its own window controls in the\n"
+            "    // page, so no window has a native caption-button overlay.\n"
+            "    electron_1.ipcMain.handle('window:set-title-bar-overlay', async () => { });\n"
+        )
+        ipc_patched = build_asar.patch_ipc_handlers_js(ipc_sample)
+        self.assertIn("electron_1.ipcMain.handle('window:set-title-bar-overlay', async () => { });", ipc_patched)
+        self.assertNotIn("win.setTitleBarOverlay(", ipc_patched)
+        self.assertNotIn("windowState_1", ipc_patched)
+        self.assertIn("agy:verify-hot-inject-target", ipc_patched)
+        self.assertIn("live_hub_session.json", ipc_patched)
+        self.assertIn("agy:get-preferences", ipc_patched)
+        self.assertIn("agy:update-preferences", ipc_patched)
+
+        # 2. languageServer.js (v2.41.1 single HTTP_PORT_PATTERN without httpsPort + single-arg onPortChanged)
+        ls_sample = (
+            "let _lsStdinIsLiveness = false;\n"
+            "function clearLsProcess() {\n"
+            "    _lsProcess = null;\n"
+            "}\n"
+            "        const logStream = fs.createWriteStream((0, paths_1.getLsLogPath)(), { flags: 'w' });\n"
+            "        _lsProcess = (0, child_process_1.spawn)(spawnCmd, spawnArgs, {\n"
+            "            stdio: ['pipe', 'pipe', 'pipe'],\n"
+            "            env,\n"
+            "        });\n"
+            "        _lsStdinIsLiveness = !!wsl;\n"
+            "        _lsProcess.stdin?.on?.('error', () => {\n"
+            "            // Ignore EPIPE if the child exits before consuming stdin.\n"
+            "        });\n"
+            "        if (hasHostBridgeToken && hostBridgeToken) {\n"
+            "            if (wsl) {\n"
+            "                // `--exit_on_stdin_close` is true: `readHostTokensFromStdin` returns\n"
+            "                // immediately after line 1, and stdin must stay open for liveness.\n"
+            "                _lsProcess.stdin?.write?.(`${hostBridgeToken}\\n`);\n"
+            "            }\n"
+            "            else if (headless) {\n"
+            "                // `--exit_on_stdin_close` is false, and stdin stays open for headless\n"
+            "                // OAuth input: send line 1 + empty line 2 so LS startup does not block.\n"
+            "                _lsProcess.stdin?.write?.(`${hostBridgeToken}\\n\\n`);\n"
+            "            }\n"
+            "            else {\n"
+            "                // Desktop local mode: write hostBridgeToken + empty line 2 and close stdin.\n"
+            "                _lsProcess.stdin?.end?.(`${hostBridgeToken}\\n\\n`);\n"
+            "            }\n"
+            "        }\n"
+            "        else if (!headless && !wsl) {\n"
+            "            // Close stdin immediately — the LS may block waiting for metadata on stdin.\n"
+            "            // In WSL mode stdin must stay open: it is the LS's liveness signal.\n"
+            "            _lsProcess.stdin?.end?.();\n"
+            "        }\n"
+            "        const combined = new stream_1.PassThrough();\n"
+            "        _lsProcess.stdout.pipe(combined, { end: false });\n"
+            "        _lsProcess.stderr.pipe(combined, { end: false });\n"
+            "        // Buffer stderr for crash log extraction (ring buffer)\n"
+            "        const stderrChunks = [];\n"
+            "        let stderrLength = 0;\n"
+            "        _lsProcess.stderr.on('data', (data) => {\n"
+            "            const str = data.toString();\n"
+            "            stderrChunks.push(str);\n"
+            "            stderrLength += str.length;\n"
+            "            while (stderrChunks.length > 0 && stderrLength > MAX_STDERR_BUFFER) {\n"
+            "                stderrLength -= stderrChunks.shift().length;\n"
+            "            }\n"
+            "        });\n"
+            "        let resolved = false;\n"
+            "        let logStreamEnded = false;\n"
+            "        const timer = setTimeout(() => {\n"
+            "            if (!resolved) {\n"
+            "                resolved = true;\n"
+            "                reject(new Error(`Timeout: language server did not report its port within ${LS_STARTUP_TIMEOUT_MS / 1000}s`));\n"
+            "            }\n"
+            "        }, LS_STARTUP_TIMEOUT_MS);\n"
+            "        const rl = readline.createInterface({ input: combined, crlfDelay: Infinity });\n"
+            "        rl.on('close', () => {\n"
+            "            if (!logStreamEnded) {\n"
+            "                logStreamEnded = true;\n"
+            "                logStream.end();\n"
+            "            }\n"
+            "        });\n"
+            "        rl.on('line', (line) => {\n"
+            "            if (!logStreamEnded) {\n"
+            "                logStream.write(line + '\\n');\n"
+            "            }\n"
+            "            if (!resolved) {\n"
+            "                const httpMatch = HTTP_PORT_PATTERN.exec(line);\n"
+            "                if (httpMatch) {\n"
+            "                    resolved = true;\n"
+            "                    clearTimeout(timer);\n"
+            "                    const actualPort = parseInt(httpMatch[1], 10);\n"
+            "                    (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: actualPort, csrfToken: csrf });\n"
+            "                    resolve({\n"
+            "                        port: actualPort,\n"
+            "                        process: _lsProcess,\n"
+            "                        exitPromise,\n"
+            "                    });\n"
+            "                }\n"
+            "            }\n"
+            "            const authMatch = AUTH_URL_PATTERN.exec(line);\n"
+            "            if (authMatch) {\n"
+            "                console.log('\\n' + '='.repeat(60));\n"
+            "                console.log('  Please visit the following URL to authorize.');\n"
+            "                console.log('  After authorizing, paste the authorization code below.');\n"
+            "                console.log(`  ${authMatch[0]}`);\n"
+            "                console.log('='.repeat(60) + '\\n');\n"
+            "            }\n"
+            "            const openUrl = extractOpenUrl(line);\n"
+            "            if (openUrl) {\n"
+            "                console.log(`Opening URL requested by the language server: ${openUrl}`);\n"
+            "                void electron_1.shell.openExternal(openUrl);\n"
+            "            }\n"
+            "        });\n"
+            "        // Exit promise — resolves whenever the process exits (whether during\n"
+            "        // startup or after). Includes crash stack trace extraction.\n"
+            "        const proc = _lsProcess;\n"
+            "        const exitPromise = new Promise((exitResolve) => {\n"
+            "            proc.on('exit', (code, signal) => {\n"
+            "                if (_lsProcess === proc) {\n"
+            "                    clearLsProcess();\n"
+            "                }\n"
+            "                if (!logStreamEnded) {\n"
+            "                    logStreamEnded = true;\n"
+            "                    logStream.end();\n"
+            "                }\n"
+            "                const fullStderr = stderrChunks.join('');\n"
+            "                const crashStackTrace = extractCrashStackTrace(fullStderr);\n"
+            "                // If we haven't resolved the startup promise yet, reject it.\n"
+            "                if (!resolved) {\n"
+            "                    resolved = true;\n"
+            "                    clearTimeout(timer);\n"
+            "                    reject(new Error(`Language server exited unexpectedly (code=${code}, signal=${signal})`));\n"
+            "                }\n"
+            "                exitResolve({ code, signal, crashStackTrace });\n"
+            "            });\n"
+            "        });\n"
+            "    monitorLsCrashInternal(handle, port, csrf, options);\n"
+            "    void handle.exitPromise.then(async (exitInfo) => {\n"
+            "        clearLsProcess();\n"
+            "            const newHandle = await startLanguageServer(port, csrf, options);\n"
+            "            (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: newHandle.port, csrfToken: csrf });\n"
+            "            if (options.onPortChanged) {\n"
+            "                options.onPortChanged(newHandle.port);\n"
+            "            }\n"
+            "            // Recurse\n"
+            "            monitorLsCrashInternal(newHandle, port, csrf, options);\n"
+        )
+        ls_patched = build_asar.patch_language_server_js(ls_sample)
+        self.assertIn("const httpMatch = HTTP_PORT_PATTERN.exec(line);", ls_patched)
+        self.assertIn("global.__agyLsGeneration = (global.__agyLsGeneration || 0) + 1;", ls_patched)
+        self.assertIn("global.__agyWriteLiveHubSession?.(actualPort);", ls_patched)
+        self.assertNotIn("httpsPort", ls_patched)
+        self.assertIn("options.onPortChanged(newHandle.port);", ls_patched)
+        self.assertIn("monitorLsCrashInternal(newHandle, newHandle.port, csrf, options);", ls_patched)
+
+        # 3. main.js (v2.41.1 single-arg onPortChanged + direct mainActuatorClientPortChanged(newPort))
+        main_sample = (
+            "            onPortChanged: (newPort) => {\n"
+            "                lsExited = false;\n"
+            "                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();\n"
+            "                (0, captureWindow_1.disposeCaptureWindow)();\n"
+            "                mendelFlagSync?.onPortChanged(newPort);\n"
+            "                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;\n"
+            "                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/`);\n"
+            "                (0, mainClient_1.mainActuatorClientPortChanged)(newPort);\n"
+            "                if (!HEADLESS) {\n"
+            "                    // Hub windows only: aux windows and SSH windows keep their own pages.\n"
+            "                    const windows = (0, utils_1.getLocalHubWindows)();\n"
+            "                    if (windows.length === 0 && pendingDeepLink !== null) {\n"
+            "                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);\n"
+            "                        electron_1.app.focus({ steal: true });\n"
+            "                    }\n"
+            "                    else {\n"
+            "                        for (const win of windows) {\n"
+            "                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();\n"
+            "                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);\n"
+            "                            if (targetUrl) {\n"
+            "                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);\n"
+            "                            }\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n"
+            "            },\n"
+        )
+        main_patched = build_asar.patch_main_js(main_sample)
+        self.assertIn("global.__agyWriteLiveHubSession?.(newPort);", main_patched)
+        self.assertIn("wc.send('agy:preferences-changed', { lsGeneration: lsGen });", main_patched)
+        self.assertIn("(0, mainClient_1.mainActuatorClientPortChanged)(newPort);", main_patched)
+        self.assertNotIn("newHttpsPort", main_patched)
+
+    def test_v241_site16_waitinbackground_join167_guardrails_and_cpu(self) -> None:
+        import platform
+        import struct
+        from src import build_ls, patch_sites
+
+        nt_off = 0x40
+        wib_sym = "google3/third_party/oneharness/internal/tools/tools.(*runningCommand).waitInBackground"
+        ps_sym = "google3/third_party/oneharness/internal/tools/tools.(*RunCommandTool).ParameterSchema"
+        wib_fn_off = 0x100
+        ps_fn_off = 0x300
+        patch_tail_167 = None
+
+        for off_hex in ("50", "48", "28"):
+            wib_orig = bytes.fromhex(
+                "488b8c2448020000"
+                f"488b59088403488b31807e{off_hex}00740c31d2bb01000000e98b000000"
+                "488b164885d2747c488b92980000004885d27470803a007462488b53384869d200ca9a3b"
+                "4885d27f0931d2bb01000000eb594889d0"
+            )
+            wib_buf = bytearray(b"\x90" * 0x180)
+            wib_buf[0x20 : 0x20 + 88] = wib_orig
+            wib_buf[0x20 + 88] = 0xE8
+            wib_buf[0x20 + 89 : 0x20 + 93] = struct.pack("<i", nt_off - (wib_fn_off + 0x20 + 93))
+            wib_buf[0x20 + 167 : 0x20 + 174] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+            ps_buf = bytes.fromhex(f"48898424c80200000fb670{off_hex}4084f60f8421010000")
+            img_w = bytearray(b"\x00" * 0x400)
+            img_w[wib_fn_off : wib_fn_off + len(wib_buf)] = wib_buf
+            img_w[ps_fn_off : ps_fn_off + len(ps_buf)] = ps_buf
+            w_funcs = {
+                "time.NewTimer": (nt_off, 16),
+                wib_sym: (wib_fn_off, len(wib_buf)),
+                ps_sym: (ps_fn_off, len(ps_buf)),
+            }
+            wp1 = patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs)
+            self.assertEqual(len(wp1), 1, off_hex)
+            self.assertIn("v2.41.1+", wp1[0][0])
+            self.assertEqual(wp1[0][2], wib_orig, off_hex)
+            patch_tail_167 = wp1[0][3][8:]
+            img_w[wib_fn_off + 0x20 : wib_fn_off + 0x20 + 88] = wp1[0][3]
+            wp2 = patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs)
+            self.assertEqual(wp2, wp1, f"Pass-2 rollback mismatch for v2.41.1 +0x{off_hex}")
+
+            # Negative: missing ParameterSchema on patched binary must fail closed
+            w_funcs_no_ps = {"time.NewTimer": (nt_off, 16), wib_sym: (wib_fn_off, len(wib_buf))}
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_w), w_funcs_no_ps), [])
+
+            # Negative: no-timeout target shifted to wrong offset (+169 instead of +167) must fail closed
+            bad_img = bytearray(img_w)
+            bad_img[wib_fn_off + 0x20 + 167 : wib_fn_off + 0x20 + 174] = b"\x90" * 7
+            bad_img[wib_fn_off + 0x20 + 169 : wib_fn_off + 0x20 + 176] = b"\x31\xd2\xbb\x01\x00\x00\x00"
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(bad_img), w_funcs), [])
+
+        # Site 11 native-fix guardrail present in build_ls.py
+        bls_src = Path(build_ls.__file__).read_text(encoding="utf-8")
+        self.assertIn("normalizeTwoSlashWindowsDriveURI", bls_src)
+        self.assertIn("(*WindowsFS).pathFromFileURI", bls_src)
+
+        # Real x86_64 CPU execution of v2.41.1 Site 16 80-byte tail (jnz +0x91 -> p_idx+167, jmp +0x27 -> p_idx+88)
+        if sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64"):
+            import ctypes
+
+            assert patch_tail_167 is not None and len(patch_tail_167) == 80
+            kernel32 = ctypes.windll.kernel32
+            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            kernel32.VirtualAlloc.restype = ctypes.c_void_p
+            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            kernel32.VirtualFree.restype = ctypes.c_int
+
+            # Windows x64 ABI: rcx=rc_ptr ([rcx+8]=cmdSpec), rdx=out_arr ([out+0]=branch, [out+8]=rax_ns)
+            # Save rbx, rdi; move rdx -> rdi (out_arr); jump into 256B region where tail starts at +8 (p_idx=0)
+            pro = bytes.fromhex("53574889d7")
+            epi = bytes.fromhex("488947085f5bc3")
+            region = bytearray(b"\xcc" * 200)
+            region[0:8] = b"\x90" * 8
+            region[8:88] = patch_tail_167
+            # Timer path at p_idx + 88: mov qword ptr [rdi], 1; jmp epilogue (offset 200)
+            region[88:100] = bytes.fromhex("48c70701000000e9") + struct.pack("<i", 200 - 100)
+            # No-timeout daemon target at p_idx + 167: xor edx, edx; mov ebx, 1; mov qword ptr [rdi], 2; xor eax, eax; jmp epilogue
+            region[167:188] = bytes.fromhex("31d2bb0100000048c7070200000031c0e9") + struct.pack("<i", 200 - 188)
+            code = pro + bytes(region) + epi
+            mem = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x40)
+            self.assertTrue(mem)
+            try:
+                ctypes.memmove(mem, code, len(code))
+                fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(mem)
+                for is_daemon, in_sec, exp_branch, exp_stored, exp_ns in (
+                    (0, 0, 1, 60, 60_000_000_000),
+                    (0, -10, 1, 60, 60_000_000_000),
+                    (0, 120, 1, 120, 120_000_000_000),
+                    (1, 0, 2, 0, 0),
+                    (1, 120, 2, 120, 0),
+                ):
+                    cmd_spec = (ctypes.c_uint8 * 0x48)()
+                    cmd_spec[0x30] = is_daemon
+                    ctypes.memmove(ctypes.addressof(cmd_spec) + 0x38, struct.pack("<q", in_sec), 8)
+                    rc_obj = (ctypes.c_uint64 * 2)(0, ctypes.addressof(cmd_spec))
+                    out_arr = (ctypes.c_uint64 * 2)()
+                    fn(ctypes.byref(rc_obj), ctypes.byref(out_arr))
+                    got_stored = struct.unpack("<q", bytes(cmd_spec[0x38:0x40]))[0]
+                    self.assertEqual(out_arr[0], exp_branch, (is_daemon, in_sec))
+                    self.assertEqual(got_stored, exp_stored, (is_daemon, in_sec))
+                    self.assertEqual(out_arr[1], exp_ns, (is_daemon, in_sec))
+            finally:
+                kernel32.VirtualFree(mem, 0, 0x8000)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

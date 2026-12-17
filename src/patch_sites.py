@@ -1689,41 +1689,53 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
     if wib_key:
         wib_off, wib_sz = funcs[wib_key]
         wib_bytes = data[wib_off : wib_off + wib_sz]
-        wib_tail_v228 = bytes.fromhex(
-            "488b59088403488b31807e2800740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
+
+        def _build_wib_tail_orig(flag_off_hex: str, join_rel: int) -> bytes:
+            delta = join_rel - 169  # 0 for v2.28-v2.40 (with 66 90 pad), -2 for v2.41.1+ (no 66 90 pad)
+            j1 = struct.pack("<i", 0x8D + delta).hex()
+            j2 = f"{0x7E + delta:02x}"
+            j3 = f"{0x72 + delta:02x}"
+            j4 = f"{0x64 + delta:02x}"
+            j5 = f"{0x5B + delta:02x}"
+            return bytes.fromhex(
+                f"488b59088403488b31807e{flag_off_hex}00740c31d2bb01000000e9{j1}"
+                f"488b164885d274{j2}488b92980000004885d274{j3}803a0074{j4}488b53384869d200ca9a3b"
+                f"4885d27f0931d2bb01000000eb{j5}4889d0"
+            )
+
+        def _build_wib_tail_patch(join_rel: int) -> bytes:
+            delta = join_rel - 169
+            j_daemon = struct.pack("<i", 0x93 + delta).hex()
+            return bytes.fromhex(
+                f"488b5908807b30000f85{j_daemon}488b53384885d27f09ba3c000000"
+                "488953384869c200ca9a3beb27" + ("90" * 39)
+            )
+
+        wib_layouts = tuple(
+            (
+                join_rel,
+                label,
+                {off_hex: _build_wib_tail_orig(off_hex, join_rel) for off_hex in ("50", "48", "28")},
+                _build_wib_tail_patch(join_rel),
+            )
+            for join_rel, label in (
+                (167, "runningCommand.waitInBackground (v2.41.1+ non-daemon 60s default timeout wakeup)"),
+                (169, "runningCommand.waitInBackground (v2.28.0 non-daemon 60s default timeout wakeup)"),
+            )
         )
-        wib_tail_v230 = bytes.fromhex(
-            "488b59088403488b31807e5000740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
-        )
-        wib_tail_v231 = bytes.fromhex(
-            "488b59088403488b31807e4800740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
-        )
-        wib_tail_patch = bytes.fromhex(
-            "488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
-            "488953384869c200ca9a3beb27" + ("90" * 39)
-        )
-        ps_derived_tail_orig = None
+
+        ps_derived_flag_off = None
         ps_key = next((k for k in funcs if k.endswith("/tools.(*RunCommandTool).ParameterSchema")), None)
         if ps_key:
             ps_off, ps_sz = funcs[ps_key]
             ps_bytes = data[ps_off : ps_off + ps_sz]
             ps_matches = [
-                tail_cand
-                for off_hex, tail_cand in (
-                    ("50", wib_tail_v230),
-                    ("48", wib_tail_v231),
-                    ("28", wib_tail_v228),
-                )
+                off_hex
+                for off_hex in ("50", "48", "28")
                 if bytes.fromhex(f"0fb670{off_hex}4084f6") in ps_bytes
             ]
             if len(ps_matches) == 1:
-                ps_derived_tail_orig = ps_matches[0]
+                ps_derived_flag_off = ps_matches[0]
 
         wib_hits = []
         mov_rcx_rsp_prefix = b"\x48\x8b\x8c\x24"
@@ -1732,53 +1744,53 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
             scan_idx = 0
             while True:
                 p_idx = wib_bytes.find(mov_rcx_rsp_prefix, scan_idx)
-                if p_idx == -1 or p_idx + 176 > len(wib_bytes):
+                if p_idx == -1 or p_idx + 174 > len(wib_bytes):
                     break
                 scan_idx = p_idx + 1
                 disp_val = struct.unpack_from("<I", wib_bytes, p_idx + 4)[0]
                 if not (0x80 <= disp_val <= 0x1000) or (disp_val & 0x7) != 0:
                     continue
                 tail80 = bytes(wib_bytes[p_idx + 8 : p_idx + 88])
-                matched_orig_tail = None
-                if tail80 in (wib_tail_v231, wib_tail_v230, wib_tail_v228):
-                    matched_orig_tail = tail80
-                elif tail80 == wib_tail_patch:
-                    matched_orig_tail = ps_derived_tail_orig
-                if matched_orig_tail is None:
-                    continue
                 if wib_bytes[p_idx + 88] != 0xE8:
                     continue
                 call_rel = struct.unpack_from("<i", wib_bytes, p_idx + 89)[0]
                 if (wib_off + p_idx + 88 + 5 + call_rel) != new_timer_off:
                     continue
-                if bytes(wib_bytes[p_idx + 169 : p_idx + 176]) != b"\x31\xd2\xbb\x01\x00\x00\x00":
-                    continue
-                head8 = bytes(wib_bytes[p_idx : p_idx + 8])
-                wib_hits.append((p_idx, head8 + matched_orig_tail, head8 + wib_tail_patch))
+                for join_rel, wib_label, orig_by_off, patch_tail in wib_layouts:
+                    if p_idx + join_rel + 7 > len(wib_bytes):
+                        continue
+                    if bytes(wib_bytes[p_idx + join_rel : p_idx + join_rel + 7]) != b"\x31\xd2\xbb\x01\x00\x00\x00":
+                        continue
+                    matched_orig_tail = None
+                    if tail80 in orig_by_off.values():
+                        matched_orig_tail = tail80
+                    elif tail80 == patch_tail and ps_derived_flag_off is not None:
+                        matched_orig_tail = orig_by_off[ps_derived_flag_off]
+                    if matched_orig_tail is None:
+                        continue
+                    head8 = bytes(wib_bytes[p_idx : p_idx + 8])
+                    wib_hits.append((wib_label, p_idx, head8 + matched_orig_tail, head8 + patch_tail))
         else:
             # Synthetic unit-test buffers omitting time.NewTimer: collect all unpatched & patched static hits and require uniqueness
-            static_tails = [
-                (wib_tail_v231, wib_tail_v231),
-                (wib_tail_v230, wib_tail_v230),
-                (wib_tail_v228, wib_tail_v228),
-            ]
-            if ps_derived_tail_orig is not None:
-                static_tails.append((wib_tail_patch, ps_derived_tail_orig))
-            for stack_disp_hex in ("28020000", "20020000"):
-                head8 = bytes.fromhex(f"488b8c24{stack_disp_hex}")
-                for cand_tail, orig_tail in static_tails:
-                    seq = head8 + cand_tail
-                    s_idx = 0
-                    while True:
-                        p_idx = wib_bytes.find(seq, s_idx)
-                        if p_idx == -1:
-                            break
-                        s_idx = p_idx + 1
-                        wib_hits.append((p_idx, head8 + orig_tail, head8 + wib_tail_patch))
+            for join_rel, wib_label, orig_by_off, patch_tail in wib_layouts:
+                static_tails = [(orig_by_off[o], orig_by_off[o]) for o in ("48", "50", "28")]
+                if ps_derived_flag_off is not None:
+                    static_tails.append((patch_tail, orig_by_off[ps_derived_flag_off]))
+                for stack_disp_hex in ("48020000", "28020000", "20020000"):
+                    head8 = bytes.fromhex(f"488b8c24{stack_disp_hex}")
+                    for cand_tail, orig_tail in static_tails:
+                        seq = head8 + cand_tail
+                        s_idx = 0
+                        while True:
+                            p_idx = wib_bytes.find(seq, s_idx)
+                            if p_idx == -1:
+                                break
+                            s_idx = p_idx + 1
+                            wib_hits.append((wib_label, p_idx, head8 + orig_tail, head8 + patch_tail))
         if len(wib_hits) == 1:
-            pos_wib, wib_orig, wib_patch = wib_hits[0]
+            wib_label, pos_wib, wib_orig, wib_patch = wib_hits[0]
             sites.append((
-                "runningCommand.waitInBackground (v2.28.0 non-daemon 60s default timeout wakeup)",
+                wib_label,
                 wib_off + pos_wib,
                 wib_orig,
                 wib_patch,
