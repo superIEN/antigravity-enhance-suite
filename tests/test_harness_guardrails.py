@@ -3014,6 +3014,113 @@ class V241AdaptationTests(unittest.TestCase):
             finally:
                 kernel32.VirtualFree(mem, 0, 0x8000)
 
+    def test_cli_v1532_site19_aligned_prologue_and_uniqueness(self) -> None:
+        import struct
+        from src import patch_sites
+
+        tr_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).transitionFromRunningToIdleOrClosed"
+        mw_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked"
+        mw_off = 0x800
+
+        for tag, base_hex, wrong_base_hex, tgt_pro_hex, disp in (
+            (
+                "cli_v1532_aligned",
+                "4c8b8424d80000004180781200",
+                "4c8b8424d80000004180781a00",
+                "4180781000740631f66690eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000",
+                0xD7,
+            ),
+            (
+                "cli_unaligned",
+                "4c8b8424d80000004180781200",
+                "4c8b8424d80000004180781a00",
+                "4180781000740431f6eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000",
+                0xD7,
+            ),
+            (
+                "desktop_aligned",
+                "4c8b8424d80000004180781a00",
+                "4c8b8424d80000004180781200",
+                "4180781800740631f66690eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000",
+                0xD7,
+            ),
+            (
+                "desktop_unaligned",
+                "4c8b8424d80000004180781a00",
+                "4c8b8424d80000004180781200",
+                "4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000",
+                0xD7,
+            ),
+        ):
+            tr_off = 0x100
+            pos_p = 0x40
+            base_b = bytes.fromhex(base_hex)
+            wrong_base_b = bytes.fromhex(wrong_base_hex)
+            tgt_pro = bytes.fromhex(tgt_pro_hex)
+            orig_seq = base_b + b"\x0f\x84" + struct.pack("<i", disp)
+            patch_seq = base_b + b"\xe9" + struct.pack("<i", disp + 1) + b"\x90"
+            j_pos = pos_p + len(base_b)
+            tgt_rel = j_pos + 6 + disp
+
+            fn_buf = bytearray(b"\x90" * 0x300)
+            fn_buf[pos_p : pos_p + len(orig_seq)] = orig_seq
+            fn_buf[tgt_rel : tgt_rel + len(tgt_pro)] = tgt_pro
+            # 2-byte alignment NOP before CALL startMessageWatcherLocked, matching CLI v1.5.32
+            fn_buf[tgt_rel + len(tgt_pro) : tgt_rel + len(tgt_pro) + 2] = b"\x66\x90"
+            call_pos = tgt_rel + len(tgt_pro) + 2
+            fn_buf[call_pos] = 0xE8
+            fn_buf[call_pos + 1 : call_pos + 5] = struct.pack("<i", mw_off - (tr_off + call_pos + 5))
+
+            img = bytearray(b"\x00" * 0x900)
+            img[tr_off : tr_off + len(fn_buf)] = fn_buf
+            funcs = {tr_sym: (tr_off, len(fn_buf)), mw_sym: (mw_off, 32)}
+
+            # Pass 1 & Pass 2 exact round-trip
+            p1 = patch_sites.locate_bg_task_timeout_sites(bytes(img), funcs)
+            self.assertEqual(len(p1), 1, tag)
+            self.assertEqual(p1[0][1], tr_off + pos_p, tag)
+            self.assertEqual(p1[0][2], orig_seq, tag)
+            self.assertEqual(p1[0][3], patch_seq, tag)
+            img_patched = bytearray(img)
+            img_patched[tr_off + pos_p : tr_off + pos_p + len(patch_seq)] = patch_seq
+            p2 = patch_sites.locate_bg_task_timeout_sites(bytes(img_patched), funcs)
+            self.assertEqual(p2, p1, f"{tag} pass2")
+
+            # Negative: cross-struct pairing (+0x1a prefix with +0x10/+0x11 prologue or +0x12 prefix with +0x18/+0x19 prologue)
+            # must fail closed in BOTH unpatched and patched states
+            img_cross_orig = bytearray(img)
+            img_cross_orig[tr_off + pos_p : tr_off + pos_p + len(wrong_base_b)] = wrong_base_b
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_cross_orig), funcs), [], f"{tag} cross orig")
+            img_cross_patched = bytearray(img_patched)
+            img_cross_patched[tr_off + pos_p : tr_off + pos_p + len(wrong_base_b)] = wrong_base_b
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_cross_patched), funcs), [], f"{tag} cross patched")
+
+            # Negative: wrong CALL target fails closed
+            img_bad_call = bytearray(img)
+            img_bad_call[tr_off + call_pos + 1 : tr_off + call_pos + 5] = struct.pack("<i", (mw_off + 0x20) - (tr_off + call_pos + 5))
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_bad_call), funcs), [], f"{tag} bad call")
+
+            # Negative: missing startMessageWatcherLocked symbol fails closed
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img), {tr_sym: (tr_off, len(fn_buf))}), [], f"{tag} no mw sym")
+
+            # Negative: duplicate valid dynamic Site 19 candidates fail closed
+            dup_fn = bytearray(b"\x90" * 0x500)
+            for p_off in (0x40, 0x240):
+                jp = p_off + len(base_b)
+                tr = jp + 6 + disp
+                dup_fn[p_off : p_off + len(orig_seq)] = orig_seq
+                dup_fn[tr : tr + len(tgt_pro)] = tgt_pro
+                cp = tr + len(tgt_pro)
+                dup_fn[cp] = 0xE8
+                dup_fn[cp + 1 : cp + 5] = struct.pack("<i", mw_off - (tr_off + cp + 5))
+            img_dup = bytearray(b"\x00" * 0x900)
+            img_dup[tr_off : tr_off + len(dup_fn)] = dup_fn
+            self.assertEqual(
+                patch_sites.locate_bg_task_timeout_sites(bytes(img_dup), {tr_sym: (tr_off, len(dup_fn)), mw_sym: (mw_off, 32)}),
+                [],
+                f"{tag} duplicate",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

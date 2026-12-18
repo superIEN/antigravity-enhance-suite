@@ -1853,9 +1853,23 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 break
         if not matched_x64_tr and mw_start_key:
             mw_start_off = funcs[mw_start_key][0]
-            tgt_prologues = (
-                bytes.fromhex("4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
-                bytes.fromhex("4180781000740431f6eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+            # Bind each PostInvocationEvaluator struct offset prefix strictly to its matching target prologue family
+            # (+0x1a <-> +0x18/+0x19; +0x12 <-> +0x10/+0x11), covering both unaligned (`74 04`) and CLI v1.5.32+ `66 90`-aligned (`74 06`) prologues.
+            paired_tr_specs = (
+                (
+                    bytes.fromhex("4c8b8424d80000004180781a00"),
+                    (
+                        bytes.fromhex("4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
+                        bytes.fromhex("4180781800740631f66690eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
+                    ),
+                ),
+                (
+                    bytes.fromhex("4c8b8424d80000004180781200"),
+                    (
+                        bytes.fromhex("4180781000740431f6eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+                        bytes.fromhex("4180781000740631f66690eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+                    ),
+                ),
             )
             nop_encodings = (
                 bytes.fromhex("660f1f840000000000"),
@@ -1884,13 +1898,10 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     cur += step
                 return cur
 
-            for base_prefix_hex in (
-                "4c8b8424d80000004180781a00",
-                "4c8b8424d80000004180781200",
-            ):
-                base_prefix = bytes.fromhex(base_prefix_hex)
+            dyn_tr_hits = []
+            for base_prefix, allowed_prologues in paired_tr_specs:
                 search_idx = 0
-                while not matched_x64_tr:
+                while True:
                     pos_p = tr_bytes.find(base_prefix, search_idx)
                     if pos_p == -1 or pos_p + len(base_prefix) + 6 > len(tr_bytes):
                         break
@@ -1907,10 +1918,12 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     if disp32 is None or not (0x40 <= disp32 <= 0x200):
                         continue
                     tgt_rel = j_pos + 6 + disp32
-                    if not (0 <= tgt_rel <= len(tr_bytes) - 44):
+                    if tgt_rel < 0 or tgt_rel >= len(tr_bytes):
                         continue
                     has_mw_call = False
-                    for tgt_pro in tgt_prologues:
+                    for tgt_pro in allowed_prologues:
+                        if tgt_rel + len(tgt_pro) + 5 > len(tr_bytes):
+                            continue
                         if tr_bytes[tgt_rel : tgt_rel + len(tgt_pro)] != tgt_pro:
                             continue
                         ci = _skip_x64_nops(tr_bytes, tgt_rel + len(tgt_pro))
@@ -1922,14 +1935,14 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     if has_mw_call:
                         dyn_orig = x64_prefix + b"\x0f\x84" + struct.pack("<i", disp32)
                         dyn_patch = x64_prefix + b"\xe9" + struct.pack("<i", disp32 + 1) + b"\x90"
-                        sites.append((
+                        dyn_tr_hits.append((
                             "AgentExecutor.transitionFromRunningToIdleOrClosed (always restart message watcher on Idle)",
                             tr_off + pos_p,
                             dyn_orig,
                             dyn_patch,
                         ))
-                        matched_x64_tr = True
-                        break
+            if len(dyn_tr_hits) == 1:
+                sites.append(dyn_tr_hits[0])
 
     # Site 20 (x64): (*AgentExecutor).startMessageWatcherLocked.func2
     mw2_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2")), None)

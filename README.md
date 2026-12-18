@@ -1,6 +1,6 @@
 # Antigravity Enhance Suite `v3.6.7`
 
-一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` / `v2.25.0` / `v2.26.0` / `v2.27.0` / `v2.28.x` / `v2.29.0` / `v2.30.0` / `v2.31.0` / `v2.31.1` / `v2.31.2` / `v2.32.1` / `v2.32.2` / `v2.33.0` / `v2.34.0` / `v2.35.1` / `v2.35.2` / `v2.36.0` / `v2.37.0` / `v2.38.0` / `v2.39.0` / `v2.40.0` / `v2.41.1+` 及命令行 `v1.5.17` / `v1.5.18` / `v1.5.19` / `v1.5.20` / `v1.5.21` / `v1.5.22` / `v1.5.27+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.29.0+` 原生上下文与配额指示器汉化联动、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护、防退化 Harness 三大工程护栏与深度专业中文汉化套件。
+一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` / `v2.25.0` / `v2.26.0` / `v2.27.0` / `v2.28.x` / `v2.29.0` / `v2.30.0` / `v2.31.0` / `v2.31.1` / `v2.31.2` / `v2.32.1` / `v2.32.2` / `v2.33.0` / `v2.34.0` / `v2.35.1` / `v2.35.2` / `v2.36.0` / `v2.37.0` / `v2.38.0` / `v2.39.0` / `v2.40.0` / `v2.41.1` / `v2.41.3+` 及命令行 `v1.5.17` / `v1.5.18` / `v1.5.19` / `v1.5.20` / `v1.5.21` / `v1.5.22` / `v1.5.27` / `v1.5.32+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.29.0+` 原生上下文与配额指示器汉化联动、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护、防退化 Harness 三大工程护栏与深度专业中文汉化套件。
 
 > 版本演进与更新详情请参阅 [CHANGELOG.md](./CHANGELOG.md) 或仓库 [Releases](https://github.com/superIEN/antigravity-enhance-suite/releases) 页面。
 
@@ -53,7 +53,7 @@ python3 agy_suite.py install --hot-inject
      - **Site 19 (`(*AgentExecutor).transitionFromRunningToIdleOrClosed`)**：回落至 `Idle` 时强制重查 `messageTracker` 收件箱；
      - **Site 20 (`(*AgentExecutor).startMessageWatcherLocked.func2`)**：解除 `GetCascadeAutoRun()` 外层门控，确保 `NotifyCh()` 唤醒必扫描；
      - **Site 21 (`(*AgentExecutor).startMessageWatcherLocked.func2.1-range1`)**：穿透 `SubagentsAndTasksIdle` 与 `*prevIdle` 边沿锁，消除并发后台任务完成时的唤醒信号丢失。
-   - **多模态媒体压缩、流式 UTF-8 容错、15/16/30 槽位自动重试与 OAuth2 20m 预刷新（Sites 7–14, 17–18）**：其中 `Site 11` 在 `v2.41.1+` 桌面端已由官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过（盘符与 UNC 网络共享路径均正常）；`v2.24.0–v2.40.0` 旧版桌面端及命令行 `v1.5.17–v1.5.27` 上 `Site 11` 为修复双斜杠盘符路径 `file://D:/` 会剥离 `"//"` 前缀，已知不兼容 `file://server/share/...` 形式的 UNC 网络共享 URI。
+   - **多模态媒体压缩、流式 UTF-8 容错、15/16/30 槽位自动重试与 OAuth2 20m 预刷新（Sites 7–14, 17–18）**：其中 `Site 11` 在桌面端 `v2.41.1+` 及命令行 `v1.5.32+` 已由官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过（盘符与 UNC 网络共享路径均正常）；`v2.24.0–v2.40.0` 旧版桌面端及命令行 `v1.5.17–v1.5.27` 上 `Site 11` 为修复双斜杠盘符路径 `file://D:/` 会剥离 `"//"` 前缀，已知不兼容 `file://server/share/...` 形式的 UNC 网络共享 URI。
 
 2. **Electron 宿主（`app.asar`）8 项受控生命周期加固（兼容 macOS & Windows `v2.24.0–v2.35.2+`）**
    - **`v2.29.0–v2.30.0` `BaseWindow` + `WebContentsView` (`hubWcv`) 宿主适配**：全面兼容 `getHubWindows()`、`getHubWebContents(win)` 与 `resolveHubWindowFromWebContents(wc)`，并在Windows 在线安装遭遇 `app.asar` 独占锁（`[WinError 32]`）时自动拉起脱离 Job Object 的 **WMI 后台延迟原子换包守护（`deferred_asar_swapper.py`）**。
