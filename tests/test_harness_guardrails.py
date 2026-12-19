@@ -3122,5 +3122,59 @@ class V241AdaptationTests(unittest.TestCase):
             )
 
 
+class V242AdaptationTests(unittest.TestCase):
+    """Regression tests for Antigravity Desktop v2.42.0 main.js onPortChanged adaptation."""
+
+    def test_v242_main_js_preserves_browser_denied_reset_and_uniqueness(self) -> None:
+        from src import build_asar
+
+        sample_v242 = """
+            onPortChanged: (newPort) => {
+                lsExited = false;
+                void (0, browserViewerHandler_1.resetBrowserViewerSessions)();
+                (0, captureWindow_1.disposeCaptureWindow)();
+                mendelFlagSync?.onPortChanged(newPort);
+                (0, computer_1.resetComputerBrowserDeniedState)();
+                const newBaseUrl = `${constants_1.WINDOW_ORIGIN}:${newPort}`;
+                console.log(`[Auto-Restart] Port changed! Reloading all windows with URL: ${newBaseUrl}/`);
+                (0, mainClient_1.mainActuatorClientPortChanged)(newPort);
+                if (!HEADLESS) {
+                    // Hub windows only: aux windows and SSH windows keep their own pages.
+                    const windows = (0, utils_1.getLocalHubWindows)();
+                    if (windows.length === 0 && pendingDeepLink !== null) {
+                        (0, utils_1.createWindow)(`${newBaseUrl}/`, storageManager);
+                        electron_1.app.focus({ steal: true });
+                    }
+                    else {
+                        for (const win of windows) {
+                            const currentUrl = (0, utils_1.getHubWebContents)(win)?.getURL?.();
+                            const targetUrl = (0, authBootstrap_1.buildLsRestartWindowUrl)(currentUrl, newBaseUrl);
+                            if (targetUrl) {
+                                void (0, utils_1.loadHubWindowUrl)(win, targetUrl);
+                            }
+                        }
+                    }
+                }
+            },
+"""
+        patched_v242 = build_asar.patch_main_js(sample_v242)
+        self.assertIn("(0, computer_1.resetComputerBrowserDeniedState)();", patched_v242)
+        self.assertIn("(0, mainClient_1.mainActuatorClientPortChanged)(newPort);", patched_v242)
+        self.assertIn("global.__agyWriteLiveHubSession?.(newPort)", patched_v242)
+        self.assertIn("wc.send('agy:preferences-changed', { lsGeneration: lsGen });", patched_v242)
+        self.assertIn("const lsGen = global.__agyLsGeneration || 1;", patched_v242)
+        self.assertEqual(patched_v242.count("resetComputerBrowserDeniedState"), 1)
+
+        # Negative: duplicate v2.42.0 anchor must fail closed
+        with self.assertRaises(AssertionError):
+            build_asar.patch_main_js(sample_v242 + "\n" + sample_v242)
+
+        # Regression: v2.41.x sample without resetComputerBrowserDeniedState must not gain it
+        sample_v241 = sample_v242.replace("                (0, computer_1.resetComputerBrowserDeniedState)();\n", "", 1)
+        patched_v241 = build_asar.patch_main_js(sample_v241)
+        self.assertNotIn("resetComputerBrowserDeniedState", patched_v241)
+        self.assertIn("global.__agyWriteLiveHubSession?.(newPort)", patched_v241)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

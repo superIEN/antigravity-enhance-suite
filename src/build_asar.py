@@ -2068,6 +2068,22 @@ def patch_main_js(code: str) -> str:
                 }
             },"""
 
+    old_port_cb_v242 = old_port_cb_v241.replace(
+        "                mendelFlagSync?.onPortChanged(newPort);\n",
+        "                mendelFlagSync?.onPortChanged(newPort);\n"
+        "                (0, computer_1.resetComputerBrowserDeniedState)();\n",
+        1,
+    )
+    new_port_cb_v242 = new_port_cb_v241.replace(
+        "                mendelFlagSync?.onPortChanged(newPort);\n",
+        "                mendelFlagSync?.onPortChanged(newPort);\n"
+        "                (0, computer_1.resetComputerBrowserDeniedState)();\n",
+        1,
+    )
+
+    if old_port_cb_v242 in code:
+        assert code.count(old_port_cb_v242) == 1, "main.js v2.42.0 onPortChanged anchor not unique"
+        return code.replace(old_port_cb_v242, new_port_cb_v242, 1)
     if old_port_cb_v241 in code:
         assert code.count(old_port_cb_v241) == 1, "main.js v2.41.1 onPortChanged anchor not unique"
         return code.replace(old_port_cb_v241, new_port_cb_v241, 1)
