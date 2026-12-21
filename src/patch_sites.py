@@ -130,6 +130,9 @@ H2_PING_CTX = bytes.fromhex("48c7402000001000")
 H2_PING_ORIG = bytes.fromhex("904883784000907f0e48b900d6117e0300000048894840c3")
 H2_PING_PATCH_V4 = bytes.fromhex("48b900d6117e03000000488948404801c9488948389090c3")
 H2_PING_PATCH = bytes.fromhex("48b900c817a8040000004889483848c1e1024889484090c3")
+H2_PING_CTX_V240 = bytes.fromhex("48c7402000400000")
+H2_PING_ORIG_V240 = bytes.fromhex("9048837840007f0e48b900d6117e0300000048894840c3")
+H2_PING_PATCH_V240 = bytes.fromhex("48b900c817a8040000004889483848c1e10248894840c3")
 
 GONET_H2_ORIG = bytes.fromhex("c74010000010009048837828007f0e48b900d6117e0300000048894828c3")
 GONET_H2_PATCH = bytes.fromhex("c74010000010009048b900ba1dd205000000488948204801c948894828c3")
@@ -233,28 +236,64 @@ def locate_h2ping_sites(data: bytes, funcs: dict):
     # Site 1: net/http.(*Transport).protocols
     f1_off, f1_sz = funcs["net/http.(*Transport).protocols"]
     f1_bytes = data[f1_off : f1_off + f1_sz]
-    idx1 = f1_bytes.find(H2_PROTOCOLS_CTX)
-    if idx1 != -1:
-        patch1_off = f1_off + idx1 + len(H2_PROTOCOLS_CTX)
-        sites.append(("net/http.(*Transport).protocols (HTTP/2 enable)", patch1_off, H2_PROTOCOLS_ORIG, H2_PROTOCOLS_PATCH))
-    else:
-        # v2.29.0+: cmp qword ptr [rax+0x78], 0 (4883787800) followed by jne +0x66 (7566)
-        ctx_v229 = bytes.fromhex("4883787800")
-        orig_v229 = bytes.fromhex("7566")
-        idx1_v229 = f1_bytes.find(ctx_v229)
-        if idx1_v229 == -1:
-            raise RuntimeError("Could not find TLSClientConfig check in net/http.(*Transport).protocols")
-        patch1_off = f1_off + idx1_v229 + len(ctx_v229)
-        sites.append(("net/http.(*Transport).protocols (v2.29.0+ HTTP/2 enable)", patch1_off, orig_v229, H2_PROTOCOLS_PATCH))
+    site1_specs = (
+        # v2.40.0+ (Go Transport struct shifted +0x38): cmp qword ptr [rax+0xb0], 0; jne +0x6e
+        ("net/http.(*Transport).protocols (v2.40.0+ HTTP/2 enable)", bytes.fromhex("4883b8b000000000"), bytes.fromhex("756e")),
+        # v2.24.0-v2.28.x: cmp qword ptr [rax+0xc8], 0; jne +0x6e
+        ("net/http.(*Transport).protocols (HTTP/2 enable)", H2_PROTOCOLS_CTX, H2_PROTOCOLS_ORIG),
+        # v2.29.0-v2.39.0: cmp qword ptr [rax+0x78], 0; jne +0x66
+        ("net/http.(*Transport).protocols (v2.29.0+ HTTP/2 enable)", bytes.fromhex("4883787800"), bytes.fromhex("7566")),
+    )
+    site1_hits = []
+    for s1_label, s1_ctx, s1_orig in site1_specs:
+        s1_idx = 0
+        while True:
+            pos1 = f1_bytes.find(s1_ctx, s1_idx)
+            if pos1 == -1:
+                break
+            s1_idx = pos1 + 1
+            j_off = pos1 + len(s1_ctx)
+            if j_off + len(s1_orig) <= len(f1_bytes) and bytes(f1_bytes[j_off : j_off + len(s1_orig)]) in (s1_orig, H2_PROTOCOLS_PATCH):
+                site1_hits.append((s1_label, f1_off + j_off, s1_orig, H2_PROTOCOLS_PATCH))
+    if len(site1_hits) != 1:
+        raise RuntimeError(f"Could not uniquely locate TLSClientConfig check in net/http.(*Transport).protocols (hits={len(site1_hits)})")
+    sites.append(site1_hits[0])
 
     # Site 2: net/http/internal/http2.setConfigDefaults
     f2_off, f2_sz = funcs["net/http/internal/http2.setConfigDefaults"]
     f2_bytes = data[f2_off : f2_off + f2_sz]
-    idx2 = f2_bytes.find(H2_PING_CTX)
-    if idx2 == -1:
-        raise RuntimeError("Could not find MaxReadFrameSize in net/http/internal/http2.setConfigDefaults")
-    patch2_off = f2_off + idx2 + len(H2_PING_CTX)
-    sites.append(("net/http/internal/http2.setConfigDefaults (SendPing=20s, PingTimeout=80s)", patch2_off, H2_PING_ORIG, H2_PING_PATCH))
+    site2_specs = (
+        # v2.40.0+ (Go 1.25+ split server/client MaxReadFrameSize): client branch 0x4000 followed by 23B PingTimeout tail
+        (
+            "net/http/internal/http2.setConfigDefaults (v2.40.0+ SendPing=20s, PingTimeout=80s)",
+            H2_PING_CTX_V240,
+            H2_PING_ORIG_V240,
+            H2_PING_PATCH_V240,
+            (H2_PING_ORIG_V240, H2_PING_PATCH_V240),
+        ),
+        # v2.24.0-v2.39.0: 0x100000 followed by 24B PingTimeout tail
+        (
+            "net/http/internal/http2.setConfigDefaults (SendPing=20s, PingTimeout=80s)",
+            H2_PING_CTX,
+            H2_PING_ORIG,
+            H2_PING_PATCH,
+            (H2_PING_ORIG, H2_PING_PATCH, H2_PING_PATCH_V4),
+        ),
+    )
+    site2_hits = []
+    for s2_label, s2_ctx, s2_orig, s2_patch, s2_valid in site2_specs:
+        s2_idx = 0
+        while True:
+            pos2 = f2_bytes.find(s2_ctx, s2_idx)
+            if pos2 == -1:
+                break
+            s2_idx = pos2 + 1
+            t_off = pos2 + len(s2_ctx)
+            if t_off + len(s2_orig) <= len(f2_bytes) and bytes(f2_bytes[t_off : t_off + len(s2_orig)]) in s2_valid:
+                site2_hits.append((s2_label, f2_off + t_off, s2_orig, s2_patch))
+    if len(site2_hits) != 1:
+        raise RuntimeError(f"Could not uniquely locate MaxReadFrameSize tail in net/http/internal/http2.setConfigDefaults (hits={len(site2_hits)})")
+    sites.append(site2_hits[0])
 
     # Site 12: google3/third_party/golang/go_net/http2/http2.setConfigDefaults
     gn_key = next((k for k in funcs if k.endswith("/go_net/http2/http2.setConfigDefaults")), None)
@@ -550,13 +589,19 @@ def locate_1m_context_sites(data: bytes, funcs: dict):
                     bytes.fromhex("8b510c85d2740881fa00e8030075168b571466837f16047e0681ea0000010089510c0f1f00"),
                 ),
             ),
-            # v2.25.0-v2.32.2: 34-byte block (rax=cfg, rbx=modelInfo; unsigned jae for uint32 MaxTokenLimit)
+            # v2.28.0-v2.32.2: 34-byte block (rax=cfg, rbx=modelInfo, MaxTokenLimit at +0x0c; unsigned jae for uint32)
             (
                 bytes.fromhex("83780c00751c486353144881fa409c00007f0531d290eb074881c2c063ffff89500c"),
                 bytes.fromhex("8b531481fa000004007f0883780c007510eb0b81ea0000010039500c730389500c90"),
                 (
                     bytes.fromhex("8b500c85d2740881fa00e8030075138b531466837b16047e0681ea0000010089500c"),
                 ),
+            ),
+            # v2.25.0-v2.27.x: 34-byte block (rax=cfg, rbx=modelInfo, MaxTokenLimit at +0x10; unsigned jae for uint32)
+            (
+                bytes.fromhex("83781000751c486353144881fa409c00007f0531d290eb074881c2c063ffff895010"),
+                bytes.fromhex("8b531481fa000004007f08837810007510eb0b81ea00000100395010730389501090"),
+                (),
             ),
         ]
         for cl_x64_orig, cl_x64_patch, cl_x64_prevs in cl_x64_candidates:
@@ -1317,36 +1362,96 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 "4885f67f314885db0f8499000000807b68000f858f000000be3c000000"
                 "4889b42480000000eb0f909090909090909090909090909090"
             )
-            pos_rtl = rtl_bytes.find(rtl_orig)
-            if pos_rtl == -1:
-                pos_rtl = rtl_bytes.find(rtl_patch)
-            if pos_rtl != -1:
-                sites.append((
+            # v2.26.0-v2.37.0: 57-byte block (rcx=timeoutSec at [rsp+0x80], rdx=cmdSpec, no-timeout join at +157)
+            rtl26_orig = bytes.fromhex(
+                "4885c90f8494000000488b9c2460020000488b334885f67475"
+                "488bb6980000004885f67464803e00750f4885d2be00000000bf01000000eb71"
+            )
+            rtl26_patch = bytes.fromhex(
+                "4885c97f344885d20f848f000000807a68000f8585000000b93c000000"
+                "48898c2480000000eb12909090909090909090909090909090909090"
+            )
+            # v2.39.0+ / v2.40.0+ / CLI v1.5.27+: 58-byte block (rbx=timeoutSec at [rsp+0x60], rcx=cmdSpec, IsDaemon at +0x68, no-timeout join at +163)
+            rtl239_orig = bytes.fromhex(
+                "4885db0f849a000000488bb424b0020000488b3e4885ff747a"
+                "488bbf980000004885ff7469803f007510"
+                "4885c9bf0000000041b801000000eb77"
+            )
+            rtl239_patch = bytes.fromhex(
+                "4885db7f354885c90f8495000000807968000f858b000000bb3c000000"
+                "48895c2460eb16" + ("90" * 22)
+            )
+            # v2.38.0+: 69-byte block (near jz/jmp around r10..r13 reload; rcx=timeoutSec at [rsp+0x80], rdx=cmdSpec, IsDaemon at +0x68, no-timeout join at +203)
+            rtl238_orig = bytes.fromhex(
+                "4885c90f84c2000000488b9c2488030000488b334885f60f849e000000"
+                "488bb6980000004885f60f8489000000803e007513"
+                "4885d2be0000000041b801000000e994000000"
+            )
+            rtl238_patch = bytes.fromhex(
+                "4885c97f404885d20f84bd000000807a68000f85b3000000b93c000000"
+                "48898c2480000000eb1e" + ("90" * 30)
+            )
+            rtl_specs = (
+                (
+                    "RunCommandHandler.runTaskListeners (v2.39.0+ non-daemon 60s default timeout wakeup)",
+                    rtl239_orig,
+                    rtl239_patch,
+                    bytes.fromhex("4869c300ca9a3be8"),
+                    163,
+                    bytes.fromhex("4885c9bf0000000041b801000000"),
+                ),
+                (
+                    "RunCommandHandler.runTaskListeners (v2.38.0+ non-daemon 60s default timeout wakeup)",
+                    rtl238_orig,
+                    rtl238_patch,
+                    bytes.fromhex("4869c100ca9a3be8"),
+                    203,
+                    bytes.fromhex("4885d2be0000000041b801000000"),
+                ),
+                (
+                    "RunCommandHandler.runTaskListeners (v2.26.0 non-daemon 60s default timeout wakeup)",
+                    rtl26_orig,
+                    rtl26_patch,
+                    bytes.fromhex("4869c100ca9a3be8"),
+                    157,
+                    bytes.fromhex("4885d2be00000000bf01000000"),
+                ),
+                (
                     "RunCommandHandler.runTaskListeners (non-daemon 60s default timeout wakeup)",
-                    rtl_off + pos_rtl,
                     rtl_orig,
                     rtl_patch,
-                ))
-            else:
-                # v2.26.0: 57-byte block (rcx=timeoutSec, rdx=cmdSpec)
-                rtl26_orig = bytes.fromhex(
-                    "4885c90f8494000000488b9c2460020000488b334885f67475"
-                    "488bb6980000004885f67464803e00750f4885d2be00000000bf01000000eb71"
-                )
-                rtl26_patch = bytes.fromhex(
-                    "4885c97f344885d20f848f000000807a68000f8585000000b93c000000"
-                    "48898c2480000000eb12909090909090909090909090909090909090"
-                )
-                pos_rtl26 = rtl_bytes.find(rtl26_orig)
-                if pos_rtl26 == -1:
-                    pos_rtl26 = rtl_bytes.find(rtl26_patch)
-                if pos_rtl26 != -1:
-                    sites.append((
-                        "RunCommandHandler.runTaskListeners (v2.26.0 non-daemon 60s default timeout wakeup)",
-                        rtl_off + pos_rtl26,
-                        rtl26_orig,
-                        rtl26_patch,
-                    ))
+                    bytes.fromhex("895424744869c600ca9a3be8"),
+                    167,
+                    bytes.fromhex("4885dbbf0000000041b800000000"),
+                ),
+            )
+            if "time.NewTimer" in funcs:
+                new_timer_off = funcs["time.NewTimer"][0]
+                rtl_hits = []
+                for label, cand_orig, cand_patch, timer_prefix, join_off, join_bytes in rtl_specs:
+                    blk_len = len(cand_orig)
+                    tp_len = len(timer_prefix)
+                    for seq in (cand_orig, cand_patch):
+                        s_idx = 0
+                        while True:
+                            p_idx = rtl_bytes.find(seq, s_idx)
+                            if p_idx == -1:
+                                break
+                            s_idx = p_idx + 1
+                            if p_idx + blk_len + tp_len + 4 > len(rtl_bytes):
+                                continue
+                            if bytes(rtl_bytes[p_idx + blk_len : p_idx + blk_len + tp_len]) != timer_prefix:
+                                continue
+                            call_rel = struct.unpack_from("<i", rtl_bytes, p_idx + blk_len + tp_len)[0]
+                            if (rtl_off + p_idx + blk_len + tp_len + 4 + call_rel) != new_timer_off:
+                                continue
+                            if p_idx + join_off + len(join_bytes) > len(rtl_bytes):
+                                continue
+                            if bytes(rtl_bytes[p_idx + join_off : p_idx + join_off + len(join_bytes)]) != join_bytes:
+                                continue
+                            rtl_hits.append((label, rtl_off + p_idx, cand_orig, cand_patch))
+                if len(rtl_hits) == 1:
+                    sites.append(rtl_hits[0])
 
     # Site 16: (*RunCommandTool).runCommand non-daemon 60s default NotificationTimeoutSeconds wakeup
     rc_key = next((k for k in funcs if k.endswith("/tools.(*RunCommandTool).runCommand")), None)
@@ -1435,6 +1540,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
 
         # Site 19 (ARM64): (*AgentExecutor).transitionFromRunningToIdleOrClosed
         tr_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).transitionFromRunningToIdleOrClosed")), None)
+        mw_start_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked")), None)
         if tr_key:
             tr_off, tr_sz = funcs[tr_key]
             tr_bytes = data[tr_off : tr_off + tr_sz]
@@ -1450,6 +1556,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     bytes.fromhex("e16743392c000014a4144ba9"),
                 ),
             ]
+            matched_arm_tr = False
             for tr_arm_orig, tr_arm_patch in tr_arm_candidates:
                 pos_tr = _find_orig_or_patch(tr_bytes, tr_arm_orig, tr_arm_patch)
                 if pos_tr != -1:
@@ -1461,7 +1568,69 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                             tr_arm_patch,
                         )
                     )
+                    matched_arm_tr = True
                     break
+            if not matched_arm_tr and mw_start_key:
+                mw_start_off = funcs[mw_start_key][0]
+                for arm_prefix_hex, reg_num in (
+                    ("e67340f9c7684039", 7),
+                    ("e67340f9c7484039", 7),
+                    ("e1674339", 1),
+                ):
+                    arm_prefix = bytes.fromhex(arm_prefix_hex)
+                    search_idx = 0
+                    while not matched_arm_tr:
+                        pos_p = tr_bytes.find(arm_prefix, search_idx)
+                        if pos_p == -1 or pos_p + len(arm_prefix) + 8 > len(tr_bytes):
+                            break
+                        search_idx = pos_p + 4
+                        br_off = pos_p + len(arm_prefix)
+                        w_br = struct.unpack_from("<I", tr_bytes, br_off)[0]
+                        delta_words = None
+                        if (w_br & 0xFFFE001F) == (0x36000000 | reg_num):
+                            raw14 = (w_br >> 5) & 0x3FFF
+                            delta_words = raw14 - 0x4000 if (raw14 & 0x2000) else raw14
+                        elif (w_br >> 26) == 0b000101:
+                            raw26 = w_br & 0x03FFFFFF
+                            delta_words = raw26 - 0x04000000 if (raw26 & 0x02000000) else raw26
+                        if delta_words is None or not (0x10 <= delta_words <= 0x100):
+                            continue
+                        tgt_rel = br_off + delta_words * 4
+                        if not (0 <= tgt_rel <= len(tr_bytes) - 4):
+                            continue
+                        has_mw_bl = False
+                        for ci in range(tgt_rel, min(len(tr_bytes) - 3, tgt_rel + 64), 4):
+                            w_call = struct.unpack_from("<I", tr_bytes, ci)[0]
+                            if (w_call >> 26) == 0b100101:
+                                imm26 = w_call & 0x03FFFFFF
+                                s_imm26 = imm26 - 0x04000000 if (imm26 & 0x02000000) else imm26
+                                if (tr_off + ci + s_imm26 * 4) == mw_start_off:
+                                    has_mw_bl = True
+                                    break
+                            # Stop basic-block scan on unconditional B, RET/RETAA/RETAB, BR/BLR, BRK, or UDF
+                            if (
+                                (w_call >> 26) == 0b000101
+                                or (w_call & 0xFFFFFC1F) == 0xD65F0000
+                                or (w_call & 0xFFFFFBFF) == 0xD65F0BFF
+                                or (w_call & 0xFF9FFC1F) == 0xD61F0000
+                                or (w_call & 0xFFE0001F) == 0xD4200000
+                                or (w_call & 0xFFFF0000) == 0x00000000
+                            ):
+                                break
+                        if has_mw_bl:
+                            tail4 = bytes(tr_bytes[br_off + 4 : br_off + 8])
+                            tbz_orig = struct.pack("<I", 0x36000000 | ((delta_words & 0x3FFF) << 5) | reg_num)
+                            b_patch = struct.pack("<I", 0x14000000 | (delta_words & 0x03FFFFFF))
+                            sites.append(
+                                (
+                                    "Site 19 (*AgentExecutor).transitionFromRunningToIdleOrClosed (always recheck inbox)",
+                                    tr_off + pos_p,
+                                    arm_prefix + tbz_orig + tail4,
+                                    arm_prefix + b_patch + tail4,
+                                )
+                            )
+                            matched_arm_tr = True
+                            break
 
         # Site 20 (ARM64): (*AgentExecutor).startMessageWatcherLocked.func2
         mw2_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2")), None)
@@ -1520,43 +1689,108 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
     if wib_key:
         wib_off, wib_sz = funcs[wib_key]
         wib_bytes = data[wib_off : wib_off + wib_sz]
-        wib_orig_v228 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e2800740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
+
+        def _build_wib_tail_orig(flag_off_hex: str, join_rel: int) -> bytes:
+            delta = join_rel - 169  # 0 for v2.28-v2.40 (with 66 90 pad), -2 for v2.41.1+ (no 66 90 pad)
+            j1 = struct.pack("<i", 0x8D + delta).hex()
+            j2 = f"{0x7E + delta:02x}"
+            j3 = f"{0x72 + delta:02x}"
+            j4 = f"{0x64 + delta:02x}"
+            j5 = f"{0x5B + delta:02x}"
+            return bytes.fromhex(
+                f"488b59088403488b31807e{flag_off_hex}00740c31d2bb01000000e9{j1}"
+                f"488b164885d274{j2}488b92980000004885d274{j3}803a0074{j4}488b53384869d200ca9a3b"
+                f"4885d27f0931d2bb01000000eb{j5}4889d0"
+            )
+
+        def _build_wib_tail_patch(join_rel: int) -> bytes:
+            delta = join_rel - 169
+            j_daemon = struct.pack("<i", 0x93 + delta).hex()
+            return bytes.fromhex(
+                f"488b5908807b30000f85{j_daemon}488b53384885d27f09ba3c000000"
+                "488953384869c200ca9a3beb27" + ("90" * 39)
+            )
+
+        wib_layouts = tuple(
+            (
+                join_rel,
+                label,
+                {off_hex: _build_wib_tail_orig(off_hex, join_rel) for off_hex in ("50", "48", "28")},
+                _build_wib_tail_patch(join_rel),
+            )
+            for join_rel, label in (
+                (167, "runningCommand.waitInBackground (v2.41.1+ non-daemon 60s default timeout wakeup)"),
+                (169, "runningCommand.waitInBackground (v2.28.0 non-daemon 60s default timeout wakeup)"),
+            )
         )
-        wib_orig_v230 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e5000740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
-        )
-        wib_orig_v231 = bytes.fromhex(
-            "488b8c2420020000488b59088403488b31807e4800740c31d2bb01000000e98d000000"
-            "488b164885d2747e488b92980000004885d27472803a007464488b53384869d200ca9a3b"
-            "4885d27f0931d2bb01000000eb5b4889d0"
-        )
-        wib_patch = bytes.fromhex(
-            "488b8c2420020000488b5908807b30000f8593000000488b53384885d27f09ba3c000000"
-            "488953384869c200ca9a3beb27" + ("90" * 39)
-        )
-        if wib_orig_v231 in wib_bytes:
-            wib_orig = wib_orig_v231
-        elif wib_orig_v230 in wib_bytes:
-            wib_orig = wib_orig_v230
-        elif wib_orig_v228 in wib_bytes:
-            wib_orig = wib_orig_v228
-        elif any(k.endswith(".GatewayModelDetails") or k.endswith(".(*AgentState).SubagentsAndTasksIdle") for k in funcs):
-            wib_orig = wib_orig_v231
-        elif any(k.endswith("/media.smallerAsJPEG") for k in funcs):
-            wib_orig = wib_orig_v230
+
+        ps_derived_flag_off = None
+        ps_key = next((k for k in funcs if k.endswith("/tools.(*RunCommandTool).ParameterSchema")), None)
+        if ps_key:
+            ps_off, ps_sz = funcs[ps_key]
+            ps_bytes = data[ps_off : ps_off + ps_sz]
+            ps_matches = [
+                off_hex
+                for off_hex in ("50", "48", "28")
+                if bytes.fromhex(f"0fb670{off_hex}4084f6") in ps_bytes
+            ]
+            if len(ps_matches) == 1:
+                ps_derived_flag_off = ps_matches[0]
+
+        wib_hits = []
+        mov_rcx_rsp_prefix = b"\x48\x8b\x8c\x24"
+        if "time.NewTimer" in funcs:
+            new_timer_off = funcs["time.NewTimer"][0]
+            scan_idx = 0
+            while True:
+                p_idx = wib_bytes.find(mov_rcx_rsp_prefix, scan_idx)
+                if p_idx == -1 or p_idx + 174 > len(wib_bytes):
+                    break
+                scan_idx = p_idx + 1
+                disp_val = struct.unpack_from("<I", wib_bytes, p_idx + 4)[0]
+                if not (0x80 <= disp_val <= 0x1000) or (disp_val & 0x7) != 0:
+                    continue
+                tail80 = bytes(wib_bytes[p_idx + 8 : p_idx + 88])
+                if wib_bytes[p_idx + 88] != 0xE8:
+                    continue
+                call_rel = struct.unpack_from("<i", wib_bytes, p_idx + 89)[0]
+                if (wib_off + p_idx + 88 + 5 + call_rel) != new_timer_off:
+                    continue
+                for join_rel, wib_label, orig_by_off, patch_tail in wib_layouts:
+                    if p_idx + join_rel + 7 > len(wib_bytes):
+                        continue
+                    if bytes(wib_bytes[p_idx + join_rel : p_idx + join_rel + 7]) != b"\x31\xd2\xbb\x01\x00\x00\x00":
+                        continue
+                    matched_orig_tail = None
+                    if tail80 in orig_by_off.values():
+                        matched_orig_tail = tail80
+                    elif tail80 == patch_tail and ps_derived_flag_off is not None:
+                        matched_orig_tail = orig_by_off[ps_derived_flag_off]
+                    if matched_orig_tail is None:
+                        continue
+                    head8 = bytes(wib_bytes[p_idx : p_idx + 8])
+                    wib_hits.append((wib_label, p_idx, head8 + matched_orig_tail, head8 + patch_tail))
         else:
-            wib_orig = wib_orig_v228
-        pos_wib = wib_bytes.find(wib_orig)
-        if pos_wib == -1:
-            pos_wib = wib_bytes.find(wib_patch)
-        if pos_wib != -1:
+            # Synthetic unit-test buffers omitting time.NewTimer: collect all unpatched & patched static hits and require uniqueness
+            for join_rel, wib_label, orig_by_off, patch_tail in wib_layouts:
+                static_tails = [(orig_by_off[o], orig_by_off[o]) for o in ("48", "50", "28")]
+                if ps_derived_flag_off is not None:
+                    static_tails.append((patch_tail, orig_by_off[ps_derived_flag_off]))
+                for stack_disp_hex in ("48020000", "28020000", "20020000"):
+                    head8 = bytes.fromhex(f"488b8c24{stack_disp_hex}")
+                    for cand_tail, orig_tail in static_tails:
+                        seq = head8 + cand_tail
+                        s_idx = 0
+                        while True:
+                            p_idx = wib_bytes.find(seq, s_idx)
+                            if p_idx == -1:
+                                break
+                            s_idx = p_idx + 1
+                            wib_hits.append((wib_label, p_idx, head8 + orig_tail, head8 + patch_tail))
+        if len(wib_hits) == 1:
+            wib_label, pos_wib, wib_orig, wib_patch = wib_hits[0]
             sites.append((
-                "runningCommand.waitInBackground (v2.28.0 non-daemon 60s default timeout wakeup)",
+                wib_label,
                 wib_off + pos_wib,
                 wib_orig,
                 wib_patch,
@@ -1564,16 +1798,27 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
 
     # Site 19 (x64): (*AgentExecutor).transitionFromRunningToIdleOrClosed
     tr_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).transitionFromRunningToIdleOrClosed")), None)
+    mw_start_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked")), None)
     if tr_key:
         tr_off, tr_sz = funcs[tr_key]
         tr_bytes = data[tr_off : tr_off + tr_sz]
         tr_candidates = [
-            # v2.31.0+: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xcb -> jmp +0xcc; nop
+            # v2.36.1+ (idleNudger epilogue): mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xd2 -> jmp +0xd3; nop
+            (
+                bytes.fromhex("4c8b8424d80000004180781a000f1f000f84d2000000"),
+                bytes.fromhex("4c8b8424d80000004180781a000f1f00e9d300000090"),
+            ),
+            # agy CLI v1.5.19+ (idleNudger epilogue): mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xd2 -> jmp +0xd3; nop
+            (
+                bytes.fromhex("4c8b8424d800000041807812000f84d2000000"),
+                bytes.fromhex("4c8b8424d80000004180781200e9d300000090"),
+            ),
+            # v2.31.0-v2.36.0: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x1a], 0; nop dword ptr [rax]; jz +0xcb -> jmp +0xcc; nop
             (
                 bytes.fromhex("4c8b8424d80000004180781a000f1f000f84cb000000"),
                 bytes.fromhex("4c8b8424d80000004180781a000f1f00e9cc00000090"),
             ),
-            # agy CLI v1.5.17+: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xcb -> jmp +0xcc; nop
+            # agy CLI v1.5.17-v1.5.18: mov r8, [rsp+0xd8]; cmp byte ptr [r8+0x12], 0; jz +0xcb -> jmp +0xcc; nop
             (
                 bytes.fromhex("4c8b8424d800000041807812000f84cb000000"),
                 bytes.fromhex("4c8b8424d80000004180781200e9cc00000090"),
@@ -1594,6 +1839,7 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 bytes.fromhex("440fb68424c90000004584c0e9cd00000090"),
             ),
         ]
+        matched_x64_tr = False
         for tr_orig, tr_patch in tr_candidates:
             pos_tr = _find_orig_or_patch(tr_bytes, tr_orig, tr_patch)
             if pos_tr != -1:
@@ -1603,7 +1849,100 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                     tr_orig,
                     tr_patch,
                 ))
+                matched_x64_tr = True
                 break
+        if not matched_x64_tr and mw_start_key:
+            mw_start_off = funcs[mw_start_key][0]
+            # Bind each PostInvocationEvaluator struct offset prefix strictly to its matching target prologue family
+            # (+0x1a <-> +0x18/+0x19; +0x12 <-> +0x10/+0x11), covering both unaligned (`74 04`) and CLI v1.5.32+ `66 90`-aligned (`74 06`) prologues.
+            paired_tr_specs = (
+                (
+                    bytes.fromhex("4c8b8424d80000004180781a00"),
+                    (
+                        bytes.fromhex("4180781800740431f6eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
+                        bytes.fromhex("4180781800740631f66690eb08410fb6701983f601498b7808488b9c24c8000000488b8c24d0000000"),
+                    ),
+                ),
+                (
+                    bytes.fromhex("4c8b8424d80000004180781200"),
+                    (
+                        bytes.fromhex("4180781000740431f6eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+                        bytes.fromhex("4180781000740631f66690eb08410fb6701183f601498b7808488b9c24c8000000488b8c24d0000000"),
+                    ),
+                ),
+            )
+            nop_encodings = (
+                bytes.fromhex("660f1f840000000000"),
+                bytes.fromhex("0f1f840000000000"),
+                bytes.fromhex("0f1f8000000000"),
+                bytes.fromhex("660f1f440000"),
+                bytes.fromhex("0f1f440000"),
+                bytes.fromhex("660f1f00"),
+                bytes.fromhex("0f1f4000"),
+                bytes.fromhex("0f1f00"),
+                bytes.fromhex("6690"),
+                bytes.fromhex("90"),
+            )
+
+            def _skip_x64_nops(buf: bytes, start: int, max_bytes: int = 9) -> int:
+                cur = start
+                limit = min(len(buf), start + max_bytes)
+                while cur < limit:
+                    step = 0
+                    for enc in nop_encodings:
+                        if cur + len(enc) <= limit and buf[cur : cur + len(enc)] == enc:
+                            step = len(enc)
+                            break
+                    if step == 0:
+                        break
+                    cur += step
+                return cur
+
+            dyn_tr_hits = []
+            for base_prefix, allowed_prologues in paired_tr_specs:
+                search_idx = 0
+                while True:
+                    pos_p = tr_bytes.find(base_prefix, search_idx)
+                    if pos_p == -1 or pos_p + len(base_prefix) + 6 > len(tr_bytes):
+                        break
+                    search_idx = pos_p + 1
+                    j_pos = _skip_x64_nops(tr_bytes, pos_p + len(base_prefix))
+                    if j_pos + 6 > len(tr_bytes):
+                        continue
+                    x64_prefix = bytes(tr_bytes[pos_p:j_pos])
+                    disp32 = None
+                    if tr_bytes[j_pos : j_pos + 2] == b"\x0f\x84":
+                        disp32 = struct.unpack_from("<i", tr_bytes, j_pos + 2)[0]
+                    elif tr_bytes[j_pos] == 0xE9 and tr_bytes[j_pos + 5] == 0x90:
+                        disp32 = struct.unpack_from("<i", tr_bytes, j_pos + 1)[0] - 1
+                    if disp32 is None or not (0x40 <= disp32 <= 0x200):
+                        continue
+                    tgt_rel = j_pos + 6 + disp32
+                    if tgt_rel < 0 or tgt_rel >= len(tr_bytes):
+                        continue
+                    has_mw_call = False
+                    for tgt_pro in allowed_prologues:
+                        if tgt_rel + len(tgt_pro) + 5 > len(tr_bytes):
+                            continue
+                        if tr_bytes[tgt_rel : tgt_rel + len(tgt_pro)] != tgt_pro:
+                            continue
+                        ci = _skip_x64_nops(tr_bytes, tgt_rel + len(tgt_pro))
+                        if ci + 5 <= len(tr_bytes) and tr_bytes[ci] == 0xE8:
+                            c_disp = struct.unpack_from("<i", tr_bytes, ci + 1)[0]
+                            if (tr_off + ci + 5 + c_disp) == mw_start_off:
+                                has_mw_call = True
+                                break
+                    if has_mw_call:
+                        dyn_orig = x64_prefix + b"\x0f\x84" + struct.pack("<i", disp32)
+                        dyn_patch = x64_prefix + b"\xe9" + struct.pack("<i", disp32 + 1) + b"\x90"
+                        dyn_tr_hits.append((
+                            "AgentExecutor.transitionFromRunningToIdleOrClosed (always restart message watcher on Idle)",
+                            tr_off + pos_p,
+                            dyn_orig,
+                            dyn_patch,
+                        ))
+            if len(dyn_tr_hits) == 1:
+                sites.append(dyn_tr_hits[0])
 
     # Site 20 (x64): (*AgentExecutor).startMessageWatcherLocked.func2
     mw2_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2")), None)
@@ -1611,7 +1950,17 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
         mw2_off, mw2_sz = funcs[mw2_key]
         mw2_bytes = data[mw2_off : mw2_off + mw2_sz]
         mw2_candidates = [
-            # v2.35.1+ / agy CLI v1.5.17+: movzx ecx, byte ptr [rsp+0x32]; xchg ax, ax; test cl, cl; jz +0x53; mov rax, [rsp+0xb0]
+            # v2.40.0+: movzx edx, byte ptr [rsp+0x2e]; test dl, dl; jz +0x5b; mov rax, [rsp+0xe8]
+            (
+                bytes.fromhex("0fb654242e84d2745b488b8424e8000000"),
+                bytes.fromhex("0fb654242e84d29090488b8424e8000000"),
+            ),
+            # v2.39.0 / agy CLI v1.5.27+: movzx edx, byte ptr [rsp+0x2e]; test dl, dl; jz +0x54; mov rax, [rsp+0x118]
+            (
+                bytes.fromhex("0fb654242e84d27454488b842418010000"),
+                bytes.fromhex("0fb654242e84d29090488b842418010000"),
+            ),
+            # v2.35.1-v2.38.0 / agy CLI v1.5.17-v1.5.22: movzx ecx, byte ptr [rsp+0x32]; xchg ax, ax; test cl, cl; jz +0x53; mov rax, [rsp+0xb0]
             (
                 bytes.fromhex("0fb64c2432669084c97453488b8424b0000000"),
                 bytes.fromhex("0fb64c2432669084c99090488b8424b0000000"),
@@ -1632,47 +1981,86 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 bytes.fromhex("0fb64c243384c99090488b8424a8000000"),
             ),
         ]
+        mw2_hits_by_off = {}
         for mw2_orig, mw2_patch in mw2_candidates:
-            pos_mw2 = _find_orig_or_patch(mw2_bytes, mw2_orig, mw2_patch)
-            if pos_mw2 != -1:
-                sites.append((
-                    "AgentExecutor.startMessageWatcherLocked.func2 (force immediate shouldWakeUp check)",
-                    mw2_off + pos_mw2,
-                    mw2_orig,
-                    mw2_patch,
-                ))
-                break
+            for seq in (mw2_orig, mw2_patch):
+                s_idx = 0
+                while True:
+                    pos_mw2 = mw2_bytes.find(seq, s_idx)
+                    if pos_mw2 == -1:
+                        break
+                    s_idx = pos_mw2 + 1
+                    mw2_hits_by_off[pos_mw2] = (mw2_off + pos_mw2, mw2_orig, mw2_patch)
+        if len(mw2_hits_by_off) == 1:
+            mw2_abs_off, mw2_orig, mw2_patch = next(iter(mw2_hits_by_off.values()))
+            sites.append((
+                "AgentExecutor.startMessageWatcherLocked.func2 (force immediate shouldWakeUp check)",
+                mw2_abs_off,
+                mw2_orig,
+                mw2_patch,
+            ))
 
     # Site 21 (x64): (*AgentExecutor).startMessageWatcherLocked.func2.1-range1
     mwr_key = next((k for k in funcs if k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2.1-range1")), None)
     if mwr_key:
         mwr_off, mwr_sz = funcs[mwr_key]
         mwr_bytes = data[mwr_off : mwr_off + mwr_sz]
-        mwr_tail_orig = bytes.fromhex("488b4c2438803900752184c0741d")
-        mwr_patch = bytes.fromhex("b001909090488b4c2438803900909084c0741d")
-        pos_tail = mwr_bytes.find(mwr_tail_orig)
-        if pos_tail >= 5 and mwr_bytes[pos_tail - 5] == 0xE8:
-            pos_mwr = pos_tail - 5
-            mwr_orig = bytes(mwr_bytes[pos_mwr : pos_mwr + len(mwr_patch)])
-        else:
-            pos_mwr = mwr_bytes.find(mwr_patch)
-            idle_fn_key = next(
-                (k for k in funcs if k.endswith(".(*AgentState).SubagentsAndTasksIdle")),
-                None,
-            ) or next((k for k in funcs if k.endswith(".(*AgentState).IsRunning")), None)
-            if idle_fn_key and pos_mwr != -1:
-                disp32 = funcs[idle_fn_key][0] - (mwr_off + pos_mwr + 5)
-                call_orig = b"\xe8" + struct.pack("<i", disp32)
-            else:
-                call_orig = bytes.fromhex("e8a7bb70ff")
-            mwr_orig = call_orig + mwr_tail_orig
-        if pos_mwr != -1:
-            sites.append((
-                "AgentExecutor.startMessageWatcherLocked.func2.1-range1 (eliminate NotifyCh steal drop on Idle state updates)",
-                mwr_off + pos_mwr,
-                mwr_orig,
-                mwr_patch,
-            ))
+        idle_fn_key = next(
+            (k for k in funcs if k.endswith(".(*AgentState).SubagentsAndTasksIdle")),
+            None,
+        ) or next((k for k in funcs if k.endswith(".(*AgentState).IsRunning")), None)
+        if idle_fn_key:
+            idle_fn_off = funcs[idle_fn_key][0]
+            mwr_specs = (
+                # v2.40.0+: tracing.Select near branches (6B jnz +0xb3 / jz +0xab, [rsp+0x60])
+                (
+                    bytes.fromhex("488b542460803a000f85b300000084c00f84ab000000"),
+                    bytes.fromhex("b001909090488b542460803a0090909090909084c00f84ab000000"),
+                ),
+                # v2.39.0 / agy CLI v1.5.27+: tracing.Select near branches (6B jnz +0xb4 / jz +0xac, [rsp+0x70])
+                (
+                    bytes.fromhex("488b542470803a000f85b400000084c00f84ac000000"),
+                    bytes.fromhex("b001909090488b542470803a0090909090909084c00f84ac000000"),
+                ),
+                # v2.28.0-v2.38.0: short branches (2B jnz +0x21 / jz +0x1d, [rsp+0x38])
+                (
+                    bytes.fromhex("488b4c2438803900752184c0741d"),
+                    bytes.fromhex("b001909090488b4c2438803900909084c0741d"),
+                ),
+            )
+            mwr_hits = []
+            for mwr_tail_orig, mwr_patch in mwr_specs:
+                s_idx = 0
+                while True:
+                    pos_tail = mwr_bytes.find(mwr_tail_orig, s_idx)
+                    if pos_tail == -1:
+                        break
+                    s_idx = pos_tail + 1
+                    if pos_tail < 5 or mwr_bytes[pos_tail - 5] != 0xE8:
+                        continue
+                    pos_mwr = pos_tail - 5
+                    call_rel = struct.unpack_from("<i", mwr_bytes, pos_mwr + 1)[0]
+                    if (mwr_off + pos_mwr + 5 + call_rel) != idle_fn_off:
+                        continue
+                    mwr_orig = bytes(mwr_bytes[pos_mwr : pos_mwr + len(mwr_patch)])
+                    mwr_hits.append((mwr_off + pos_mwr, mwr_orig, mwr_patch))
+                s_idx = 0
+                while True:
+                    pos_mwr = mwr_bytes.find(mwr_patch, s_idx)
+                    if pos_mwr == -1:
+                        break
+                    s_idx = pos_mwr + 1
+                    disp32 = idle_fn_off - (mwr_off + pos_mwr + 5)
+                    call_orig = b"\xe8" + struct.pack("<i", disp32)
+                    mwr_hits.append((mwr_off + pos_mwr, call_orig + mwr_tail_orig, mwr_patch))
+            if len(mwr_hits) == 1:
+                mwr_abs_off, mwr_orig, mwr_patch = mwr_hits[0]
+                sites.append((
+                    "AgentExecutor.startMessageWatcherLocked.func2.1-range1 (eliminate NotifyCh steal drop on Idle state updates)",
+                    mwr_abs_off,
+                    mwr_orig,
+                    mwr_patch,
+                ))
 
     return sites
 
@@ -1759,9 +2147,11 @@ def locate_oauth_token_sites(data: bytes, funcs: dict):
             (b"\x48\x89\x42\x10\x48\xbe", b"\x48\x89\x72\x18"),
             (b"\x48\x89\x42\x10\x48\xbf", b"\x48\x89\x7a\x18"),
             (b"\x48\x89\x42\x10\x49\xb8", b"\x4c\x89\x42\x18"),
+            (b"\x48\x89\x42\x10\x48\xbb", b"\x48\x89\x5a\x18"),
             (b"\x48\x89\x41\x10\x48\xbe", b"\x48\x89\x71\x18"),
             (b"\x48\x89\x41\x10\x48\xbf", b"\x48\x89\x79\x18"),
             (b"\x48\x89\x41\x10\x49\xb8", b"\x4c\x89\x41\x18"),
+            (b"\x48\x89\x41\x10\x48\xbb", b"\x48\x89\x59\x18"),
         )
         allowed_inlined_suffixes = (
             "/auth.(*Manager).authenticateOAuthBusiness",
@@ -1769,6 +2159,8 @@ def locate_oauth_token_sites(data: bytes, funcs: dict):
             "/auth.(*oauthMethod).completeOAuth.func1.1",
             "/auth.(*wifOAuthMethod).completeOAuth.func1.1",
             "/auth.refreshAndSaveStoredToken",
+            "/codeassistclient.newRefreshingTokenSource",
+            "/codeassistclient.newUnifiedBase",
             "/codeassistclient.(*AntigravityHubAuthProvider).GetTokenSource",
             "/codeassistclient.(*HostAuthProvider).GetTokenSource",
             "/codeassistclient.(*StandaloneAuthProvider).ensureValidToken",

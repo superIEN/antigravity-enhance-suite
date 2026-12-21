@@ -191,6 +191,16 @@ def build_and_verify_ls(orig_ls_path: Path, candidate_ls_path: Path) -> dict:
         raise RuntimeError("Site 22 (ClampCheckpointConfigForModelInfo) must be located on Windows PE")
     if not any("Site 23" in s[0] for s in base_sites):
         raise RuntimeError("Site 23 (TruncationDecorator.truncateIfTooLarge) must be located on Windows PE")
+    has_native_two_slash_fix = any(k.endswith("/fs.normalizeTwoSlashWindowsDriveURI") for k in funcs)
+    has_windows_uri_parser = any(
+        k.endswith("/local.pathFromFile") or k.endswith("/local.(*WindowsFS).pathFromFileURI")
+        for k in funcs
+    )
+    if has_windows_uri_parser and not has_native_two_slash_fix:
+        if not any("pathFromFile" in s[0] for s in base_sites):
+            raise RuntimeError(
+                "Site 11 (Windows 2-slash file://D:/ URI fix) must be located when native normalizeTwoSlashWindowsDriveURI is absent"
+            )
     for name, off, before, after in base_sites:
         cur = bytes(raw[off : off + len(before)])
         if not _is_valid_site_state(name, cur, before, after):
@@ -287,7 +297,23 @@ def build_and_verify_ls(orig_ls_path: Path, candidate_ls_path: Path) -> dict:
 
     # Sites 15, 16, 19, 20, 21: 60s non-daemon background task timeout notification & AgentExecutor wakeup FSM fixes
     bg_sites = p.locate_bg_task_timeout_sites(raw, funcs)
-    assert len(bg_sites) in (2, 5), f"Expected 2 or 5 bg task timeout & wakeup FSM sites (Sites 15, 16, 19, 20, 21), found {len(bg_sites)}"
+    has_wakeup_fsm = any(k.endswith("/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2") for k in funcs)
+    if has_wakeup_fsm:
+        if len(bg_sites) != 5:
+            raise RuntimeError(
+                f"Expected all 5 bg task timeout & wakeup FSM sites (Sites 15, 16, 19, 20, 21), found {len(bg_sites)}"
+            )
+        for req_site, alts in (
+            ("Site 15", ("runTaskListeners",)),
+            ("Site 16", ("RunCommandTool.runCommand", "runningCommand.waitInBackground")),
+            ("Site 19", ("transitionFromRunningToIdleOrClosed",)),
+            ("Site 20", ("startMessageWatcherLocked.func2 (",)),
+            ("Site 21", ("startMessageWatcherLocked.func2.1-range1",)),
+        ):
+            if not any(alt in s[0] for s in bg_sites for alt in alts):
+                raise RuntimeError(f"{req_site} must be located on Windows PE")
+    else:
+        assert len(bg_sites) == 2, f"Expected 2 legacy bg task timeout sites (Sites 15, 16), found {len(bg_sites)}"
     for name, off, before, after in bg_sites:
         cur = bytes(raw[off : off + len(before)])
         assert cur in (before, after), f"Unexpected bytes at {name}"
@@ -296,6 +322,16 @@ def build_and_verify_ls(orig_ls_path: Path, candidate_ls_path: Path) -> dict:
 
     oauth_sites = p.locate_oauth_token_sites(raw, funcs)
     assert len(oauth_sites) >= 1, f"Expected >=1 OAuth token refresh site (Site 17), found {len(oauth_sites)}"
+    for shared_suf, label in (
+        ("/codeassistclient.newRefreshingTokenSource", "codeassistclient.newRefreshingTokenSource"),
+        ("/codeassistclient.newUnifiedBase", "codeassistclient.newUnifiedBase"),
+    ):
+        sk = next((k for k in funcs if k.endswith(shared_suf)), None)
+        if sk:
+            so, ss = funcs[sk]
+            sl = raw[so : so + ss]
+            if (NS_5_MIN in sl or NS_20_MIN in sl) and not any(f"{label} (" in s[0] for s in oauth_sites):
+                raise RuntimeError(f"Site 17 ({label}) must be located on Windows PE")
     for name, off, before, after in oauth_sites:
         cur = bytes(raw[off : off + len(before)])
         assert cur in (before, after), f"Unexpected bytes at {name}"

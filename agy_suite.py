@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity Enhance Suite v3.6.7 Unified CLI Installer, Inspector, Rollback, Live Hot-Injector, DB Upgrader & Media Guard (Windows & macOS).
+"""Antigravity Enhance Suite v3.6.8 Unified CLI Installer, Inspector, Rollback, Live Hot-Injector, DB Upgrader & Media Guard (Windows & macOS).
 
 Usage:
     python3 agy_suite.py inspect [--agy-dir PATH]
@@ -560,6 +560,60 @@ def register_windows_runonce_swap(cmd_str: str) -> bool:
         return False
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Fail-safe PID liveness probe: returns False ONLY when the OS explicitly confirms PID does not exist."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            h = kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                # ERROR_INVALID_PARAMETER (87) means no process with this PID exists; all other errors fail-safe True
+                return ctypes.get_last_error() != 87
+            try:
+                code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == 259
+                return True
+            finally:
+                kernel32.CloseHandle(h)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+
+def cleanup_stale_cli_artifacts(ls_bins: list[Path]):
+    my_pid = os.getpid()
+    for target_ls in ls_bins:
+        parent = target_ls.parent
+        if not parent.exists():
+            continue
+        base_low = target_ls.name.lower()
+        for entry in list(parent.iterdir()):
+            name_low = entry.name.lower()
+            for marker in (".old.", ".tmp."):
+                prefix = base_low + marker
+                if name_low.startswith(prefix):
+                    pid_part = name_low[len(prefix) :]
+                    if pid_part.isascii() and pid_part.isdigit() and not pid_part.startswith("0"):
+                        owner_pid = int(pid_part)
+                        if owner_pid != my_pid and not _pid_is_alive(owner_pid):
+                            try:
+                                entry.unlink()
+                            except OSError:
+                                pass
+
+
 def cleanup_stale_old_binaries(prod_asar: Path):
     for old_f in (
         list(prod_asar.parent.glob("*.old.*"))
@@ -719,11 +773,13 @@ def cmd_install(args):
         raise FileNotFoundError(f"Antigravity installation not found at {args.agy_dir}")
 
     if is_cli_only:
+        cleanup_stale_cli_artifacts(ls_bins)
         ver = read_cli_version(prod_ls)
-        orig_cli_bak = runtime_dir / f"{prod_ls.name}.orig_{ver}.bak"
+        cli_base_name = prod_ls.name.lower()
+        orig_cli_bak = runtime_dir / f"{cli_base_name}.orig_{ver}.bak"
         if not orig_cli_bak.exists():
             shutil.copy2(prod_ls, orig_cli_bak)
-        cand_cli = runtime_dir / f"{prod_ls.name}.v3.candidate"
+        cand_cli = runtime_dir / f"{cli_base_name}.v3.candidate"
         ls_receipt = build_ls.build_and_verify_ls(orig_cli_bak, cand_cli)
         ls_deployed_live = False
         for target_ls in ls_bins:
@@ -945,7 +1001,7 @@ def cmd_rollback(args):
     ls_bins = paths["ls_bins"]
     if paths.get("is_cli_only", False):
         ver = read_cli_version(prod_ls)
-        orig_cli_bak = runtime_dir / f"{prod_ls.name}.orig_{ver}.bak"
+        orig_cli_bak = runtime_dir / f"{prod_ls.name.lower()}.orig_{ver}.bak"
         if not orig_cli_bak.exists():
             raise FileNotFoundError(f"CLI baseline backup {orig_cli_bak.name} not found in {runtime_dir}")
         for target_ls in ls_bins:
@@ -1031,7 +1087,7 @@ def cmd_hot_inject(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Antigravity Enhance Suite CLI (v3.6.7)")
+    parser = argparse.ArgumentParser(description="Antigravity Enhance Suite CLI (v3.6.8)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_ins = sub.add_parser("inspect", help="Inspect current Antigravity installation & patch sites")

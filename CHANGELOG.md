@@ -4,6 +4,18 @@
 
 ---
 
+## [v3.6.8] - 2026-12-21
+
+### 主要更新
+- **官方 Antigravity 桌面端 `v2.35.2` 至 `v2.42.0+` 与 AGY 命令行 `v1.5.18` 至 `v1.5.32+` 全栈适配**（`src/patch_sites.py` · `src/build_ls.py` · `src/build_asar.py` · `src/hot_inject.py` · `agy_suite.py`）
+  - **Electron 宿主与热注入跨代适配**：`ipcHandlers.js`、`preload.js`、`utils.js`、`main.js`、`languageServer.js` 与 `hot_inject.py` 全面兼容 `v2.40.0` 起主窗口 `http://127.0.0.1` 本地源与历史 `https://127.0.0.1` 本地源，依次覆盖 `v2.37.0` 标题栏保护、`v2.40.0` 双端口回调、`v2.41.1+` 无原生标题栏覆层空操作及单端口 `HTTP_PORT_PATTERN` 启动解析，并在 `v2.42.0+` `main.js` `onPortChanged` 回调中完整保留 `computer_1.resetComputerBrowserDeniedState()` 状态重置，同时保持 `v2.26.0` 至 `v2.41.3` 向下兼容。
+  - **Go 服务端位点演进与强门禁**：适配 `Site 1`（`http.Transport` `+0xb0` 偏移）、`Site 2`（`http2.setConfigDefaults` 23 字节客户端/服务端双分支尾部）、`Site 11`（桌面端 `v2.41.1+` 与命令行 `v1.5.32+` 识别官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过，盘符与 UNC 网络共享均可正常工作，缺失原生符号时强制拦截；旧版 `v2.24.0` 至 `v2.40.0` 桌面端与 `v1.5.17` 至 `v1.5.27` 命令行上该补丁为修复 `file://D:/` 双斜杠路径已知不兼容 `file://server/share/...` UNC 网络共享 URI，保留为旧版已知限制）、`Site 15`（`v2.38.0` 69 字节与 `v2.39.0` 至 `v2.42.0+` 58 字节近跳区块及三代统一上下文与唯一性校验）、`Site 16`（兼容 `v2.41.1+` 与命令行 `v1.5.32+` 移除 2 字节对齐空指令后的 `+167` 无超时汇合点及旧版 `+169` 布局，并基于未修改 `ParameterSchema` 精确推导 `+0x28/+0x48/+0x50` 偏移以确保二次定位逐字节还原）、`Site 17`（共享 `codeassistclient.newRefreshingTokenSource` 及命令行 `newUnifiedBase` 5 分钟改 20 分钟预刷新）、`Site 19`（动态定位器按 `+0x1a` / `+0x12` 前缀严格绑定各自目标序言，兼容命令行 `v1.5.32+` 的 `66 90` 2 字节对齐空指令并强制候选唯一）、`Site 20` 与 `Site 21`（兼容 `tracing.Select` 6 字节近跳与 `CALL SubagentsAndTasksIdle` 目标校验），并在 `build_ls.py` Windows PE 路径补齐按名必中门禁。
+  - **命令行备份规范化与清理边界收紧**：`agy_suite.py` 兼容 Windows `agy.EXE` 大写后缀，统一归档小写规范备份名 `agy.exe.orig_<ver>.bak`，并收紧已退出 `.old` 残留二进制的清理边界。
+- **回归测试扩充与多代真机验证**（`tests/test_harness_guardrails.py`）
+  - 新增 `V238AdaptationTests`、`V240AdaptationTests`、`V241AdaptationTests`（含 Windows `x86_64` 真实 CPU 机器码执行与 16 组 `Site 19` 正反配对矩阵）与 `V242AdaptationTests`，31 项 Python 单元测试与 10 大项 Node 沙盒套件全部通过，6 份跨代官方 Go 二进制（桌面端 `v2.27.0` / `v2.28.0` / `v2.28.2` / `v2.41.3` / `v2.42.0` 与命令行 `v1.5.32`）全部验证幂等且逐字节还原原厂件。
+
+---
+
 ## [v3.6.7] - 2026-11-25
 
 ### 主要更新
@@ -26,9 +38,9 @@
   - **Go 语言服务端 `v2.33.0` 位点对齐**：适配 `v2.33.0` 下的 `Site 20`（`startMessageWatcherLocked.func2`）、`Site 22`（`37B` 指令跨度）及 `Site 14`（17 槽位断流重试表），Windows `x86_64` 全套 20 处位点 100% 精准定位并支持原厂 / 旧补丁 / 新补丁三态幂等重编。
   - **Electron 宿主 `v2.33.0` `main.js` 锚点适配**：保留官方 `v2.33.0` 的 Mendel 特性刷新与 Actuator 端口同步逻辑；升级 Windows `DEFERRED_SWAP_SCRIPT` 在客户端退出瞬间自动完成 `app.asar` 无损换盘，并将任务写入、`RunOnce` 登记与归属清理全部纳入 `deferred_asar_swap.lock` 独占锁（根除并发竞态），24h 超时未换包时保留 `RunOnce` 重启兜底，且缩短启动命令（自动省略同目录冗余任务文件路径并校验 Win32 260 字符上限）。
   - **全面摘除宽屏 CSS 覆写**：移除了会破坏官方布局的宽屏宽度覆盖规则，保留原生居中阅读宽度与无损中文界面。
-- **`Site 22 v2` 无符号 1M 地板升级：彻底击穿云端 `512K / 768K` 远程降级封顶（`src/patch_sites.py` · `src/build_ls.py` · `src/patch_sites_macos_v36.py` · `src/upgrade_db_context_limit.py`，同时致谢社区 [PR #13](https://github.com/superIEN/antigravity-enhance-suite/pull/13) 对 `512K` FeatureProvider 覆写问题的共同定位）**：
+- **`Site 22 v2` 无符号 1M 地板升级与云端 `512K / 768K` 远程封顶反制（`src/patch_sites.py` · `src/build_ls.py` · `src/patch_sites_macos_v36.py` · `src/upgrade_db_context_limit.py`，同时致谢社区 [PR #13](https://github.com/superIEN/antigravity-enhance-suite/pull/13) 对 `512K` FeatureProvider 覆写问题的共同定位）**：
   - **根因定位**：2026-11-16 起官方云端特性开关（`applyFeatureProviderCheckpointOverrideConfig`）将 `CheckpointConfig.MaxTokenLimit` 压低至 `512,000`（`0x7d000`），绕过了旧版 Site 22 仅判断 `{0, 256,000}` 的等值分支，导致 1M 模型提前近一半就触发有损压缩。
-  - **双端无符号地板补丁**：将 `utils.ClampCheckpointConfigForModelInfo` 升级为通用无符号下限地板（Windows `x86_64` 37B/34B 使用 `jae` `73 03`；macOS `ARM64` 36B 使用 `csel hs` `6420851a`）——凡 `MaxInputTokens > 262,144` 的 1M+ 模型一律将初值抬升至 `>= MaxInputTokens - 65,536`（`983,040`），抵御当前及未来一切 `256K / 512K / 768K` 云端降级；随后紧接的原厂上限夹紧会自动按各模型真实 `MaxOutputTokens` 锁定安全天花板（真机实测：64K 输出预留档达 **`983,040`**，`Gemini 4 Neon (XHigh)` 256K 输出预留档达 **`786,432`**，较 512K 暴涨 `+274K` 且不撞 1M 服务端硬墙），同时 100% 保留 `200K` 模型（Claude 等）原上限零回退，并支持原厂 / `v1` 旧补丁 / `v2` 新补丁三态无缝原位升级。
+  - **双端无符号地板补丁**：将 `utils.ClampCheckpointConfigForModelInfo` 升级为通用无符号下限地板（Windows `x86_64` 37B/34B 使用 `jae` `73 03`；macOS `ARM64` 36B 使用 `csel hs` `6420851a`），凡 `MaxInputTokens > 262,144` 的 1M+ 模型一律将初值抬升至 `>= MaxInputTokens - 65,536`（`983,040`），抵御当前及未来一切 `256K / 512K / 768K` 云端降级；随后紧接的原厂上限夹紧会自动按各模型真实 `MaxOutputTokens` 锁定安全天花板（真机实测：64K 输出预留档达 **`983,040`**，`Gemini 4 Neon (XHigh)` 256K 输出预留档达 **`786,432`**，较 512K 暴涨 `+274K` 且不撞 1M 服务端硬墙），同时 100% 保留 `200K` 模型（Claude 等）原上限零回退，并支持原厂 / `v1` 旧补丁 / `v2` 新补丁三态无缝原位升级。
   - **Fail-Safe 模型名级数据库升级器（`src/upgrade_db_context_limit.py`）**：覆盖 `256,000` / `512,000` / `786,432` 三种 3 字节 Varint 封顶值；改用逐行 Protobuf 模型名严格校验（仅放行显式 Gemini 1M 模型，遇到 Claude / 200K 或缺失模型名行严格 Fail-Safe 跳过）。
 - **输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手（`src/agy-enhance-loader.js`，方案三默认）**：
   - **零底栏占位设计**：将 `#agy-ctx-guard` 原生嵌入输入框上方 Mission HUD 顶栏右上角（Shadow DOM 独立明暗三态配色），不占用输入框底栏宽度，纯问答无任务阶段时亦自动保底显示紧凑顶栏；点击胶囊或按钮严格拦截冒泡，绝不误折叠任务清单。
@@ -74,7 +86,7 @@
 - **官方 Antigravity `v2.31.0` / `v2.31.1` / `v2.31.2`（`2.31.0-6379060755038208` · `2.31.1-6044591015723008` · `2.31.2-6470801290035200`）全栈兼容适配（`src/patch_sites.py` · `src/build_ls.py`）**：
   - **`v2.31.2` 默认模型注册表（`Gemini4Carbon`）更新核验**：核验官方 `v2.31.2` 新增 `defaultmodels.Gemini4Carbon` 并扩展 `defaultmodels.init`（`+1` / `-0` / `~1` 符号，高地址段代码顺移 `+0x1a0`、只读数据段顺移 `+0x400` 至 `0xb876988`），Electron 宿主 `dist/*.js` 字节零改动，全套 21 处二进制位点与 8 个宿主模块 100% 原生兼容并幂等通过；
   - **`v2.31.1` 凭据存储热修核验**：核验官方 `v2.31.1` 针对 `codeassistclient.(*compositeTokenStorage)` 系统凭据环（Keyring）与本地文件迁移自愈逻辑重构引发的高地址段 `+0x26e0` 代码顺移与 `.rdata` `+0x4c40` 顺移（`0xb871948 -> 0xb876588`），全套 21 处二进制位点与 8 个 Electron 宿主模块经动态 `.gopclntab` 符号定位 100% 原生兼容并幂等通过；
-  - **`Site 14 (utils.IsRetryableAPIError retryableSubstrings)`**：适配官方 `v2.31.0+` 新增第 16 槽并在 Windows `x86_64` 与 macOS `ARM64` 双端全面扩充瞬态代理断流重试词表——将末槽 `'i/o timeout'` 裁剪为 `'timeout'`（覆盖 **`net/http: TLS handshake timeout`**），将槽位 `12` 裁剪为 `'timed out'`，并复用已被 `'connection'` / `'http2:'` 包含的冗余槽位 `7`、`11`、`14` 注入全小写 `'eof'`（覆盖建连期裸 `EOF`）、`'proxyconnect'`（覆盖代理切节点瞬断）与 `'deadline exceeded'`（覆盖上游响应头超时）；
+  - **`Site 14 (utils.IsRetryableAPIError retryableSubstrings)`**：适配官方 `v2.31.0+` 新增第 16 槽并在 Windows `x86_64` 与 macOS `ARM64` 双端全面扩充瞬态代理断流重试词表，将末槽 `'i/o timeout'` 裁剪为 `'timeout'`（覆盖 **`net/http: TLS handshake timeout`**），将槽位 `12` 裁剪为 `'timed out'`，并复用已被 `'connection'` / `'http2:'` 包含的冗余槽位 `7`、`11`、`14` 注入全小写 `'eof'`（覆盖建连期裸 `EOF`）、`'proxyconnect'`（覆盖代理切节点瞬断）与 `'deadline exceeded'`（覆盖上游响应头超时）；
   - **`Site 16 ((*runningCommand).waitInBackground)`**：适配 `v2.31.0+` 中 `*RunCommandTool` 结构体字段编译偏移从 `+0x50`（`807e5000`）调整为 `+0x48`（`807e4800`），保持非守护后台命令默认 60s 超时主动唤醒补丁完整命中；
   - **`Site 17 (codeassistclient.RefreshingTokenSource)`**：适配 `v2.31.0+` 函数扩容（`512B -> 608B`）后 Go 编译器在 `mov [rax+0x20], rcx` 与 `jmp +0xe` 之间插入 2 字节对齐 NOP `6690`（`488948206690eb0e`）的指令布局；
   - **`Site 19 ((*AgentExecutor).transitionFromRunningToIdleOrClosed)`**：适配 `v2.31.0+` 因接入 `PostInvocationEvaluator` 引发的参数封装变化（原栈布尔参数 `[rsp+0xca]` 迁入 `[rsp+0xd8]` 结构体指针 `[r8+0x1a]`，即 `4c8b8424d80000004180781a000f1f000f84cb000000 -> 4c8b8424d80000004180781a000f1f00e9cc00000090`），确保回落至 `Idle` 时无条件重启 `startMessageWatcherLocked`；
