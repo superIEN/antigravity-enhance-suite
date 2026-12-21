@@ -4,15 +4,27 @@
 
 ---
 
+## [v3.6.8] - 2026-12-21
+
+### 主要更新
+- **官方 Antigravity 桌面端 `v2.35.2` 至 `v2.42.0+` 与 AGY 命令行 `v1.5.18` 至 `v1.5.32+` 全栈适配**（`src/patch_sites.py` · `src/build_ls.py` · `src/build_asar.py` · `src/hot_inject.py` · `agy_suite.py`）
+  - **Electron 宿主与热注入跨代适配**：`ipcHandlers.js`、`preload.js`、`utils.js`、`main.js`、`languageServer.js` 与 `hot_inject.py` 全面兼容 `v2.40.0` 起主窗口 `http://127.0.0.1` 本地源与历史 `https://127.0.0.1` 本地源，依次覆盖 `v2.37.0` 标题栏保护、`v2.40.0` 双端口回调、`v2.41.1+` 无原生标题栏覆层空操作及单端口 `HTTP_PORT_PATTERN` 启动解析，并在 `v2.42.0+` `main.js` `onPortChanged` 回调中完整保留 `computer_1.resetComputerBrowserDeniedState()` 状态重置，同时保持 `v2.26.0` 至 `v2.41.3` 向下兼容。
+  - **Go 服务端位点演进与强门禁**：适配 `Site 1`（`http.Transport` `+0xb0` 偏移）、`Site 2`（`http2.setConfigDefaults` 23 字节客户端/服务端双分支尾部）、`Site 11`（桌面端 `v2.41.1+` 与命令行 `v1.5.32+` 识别官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过，盘符与 UNC 网络共享均可正常工作，缺失原生符号时强制拦截；旧版 `v2.24.0` 至 `v2.40.0` 桌面端与 `v1.5.17` 至 `v1.5.27` 命令行上该补丁为修复 `file://D:/` 双斜杠路径已知不兼容 `file://server/share/...` UNC 网络共享 URI，保留为旧版已知限制）、`Site 15`（`v2.38.0` 69 字节与 `v2.39.0` 至 `v2.42.0+` 58 字节近跳区块及三代统一上下文与唯一性校验）、`Site 16`（兼容 `v2.41.1+` 与命令行 `v1.5.32+` 移除 2 字节对齐空指令后的 `+167` 无超时汇合点及旧版 `+169` 布局，并基于未修改 `ParameterSchema` 精确推导 `+0x28/+0x48/+0x50` 偏移以确保二次定位逐字节还原）、`Site 17`（共享 `codeassistclient.newRefreshingTokenSource` 及命令行 `newUnifiedBase` 5 分钟改 20 分钟预刷新）、`Site 19`（动态定位器按 `+0x1a` / `+0x12` 前缀严格绑定各自目标序言，兼容命令行 `v1.5.32+` 的 `66 90` 2 字节对齐空指令并强制候选唯一）、`Site 20` 与 `Site 21`（兼容 `tracing.Select` 6 字节近跳与 `CALL SubagentsAndTasksIdle` 目标校验），并在 `build_ls.py` Windows PE 路径补齐按名必中门禁。
+  - **命令行备份规范化与清理边界收紧**：`agy_suite.py` 兼容 Windows `agy.EXE` 大写后缀，统一归档小写规范备份名 `agy.exe.orig_<ver>.bak`，并收紧已退出 `.old` 残留二进制的清理边界。
+- **回归测试扩充与多代真机验证**（`tests/test_harness_guardrails.py`）
+  - 新增 `V238AdaptationTests`、`V240AdaptationTests`、`V241AdaptationTests`（含 Windows `x86_64` 真实 CPU 机器码执行与 16 组 `Site 19` 正反配对矩阵）与 `V242AdaptationTests`，31 项 Python 单元测试与 10 大项 Node 沙盒套件全部通过，6 份跨代官方 Go 二进制（桌面端 `v2.27.0` / `v2.28.0` / `v2.28.2` / `v2.41.3` / `v2.42.0` 与命令行 `v1.5.32`）全部验证幂等且逐字节还原原厂件。
+
+---
+
 ## [v3.6.7] - 2026-11-25
 
 ### 主要更新
 - **官方 Antigravity 桌面端 `v2.34.0`、`v2.35.1` 全栈兼容适配**（`src/patch_sites.py` · `src/build_ls.py` · `src/build_asar.py`）
   - 适配 Go 服务端 `v2.35.1` 符号与寄存器布局调整，覆盖未导出符号 `(*truncationDecorator).truncateIfTooLarge`（`Site 23` 单会话轨迹体积上限扩容至 `256 MB`，兼容 `cmp rcx` 七处立即数）、`utils.isRetryableAPIError` 动态栈偏移与新增 `transports.IsIncompleteEnvelopeUnexpectedEOF` 流式截断重试（`Site 13`）、`go_utils.IsNetworkError` / `neterr.IsNetworkError` 静态网络错误表扩展（`Site 14`，使用完整 `'stream reading error:'` 子串避免误匹配鉴权链路中的 `'upstream '`）以及 `startMessageWatcherLocked.func2` 立即唤醒检查（`Site 20`）。
-  - 适配 Electron 宿主 `v2.34.0` 至 `v2.42.0+` 生命周期锚点与本地协议迁移，`ipcHandlers.js`、`preload.js`、`utils.js`、`main.js` 及 `hot_inject.py` 全面兼容 `v2.40.0` 起主窗口 `http://127.0.0.1` 本地源与历史 `https://127.0.0.1` 源，`v2.41.1+` 保留官方 `window:set-title-bar-overlay` 无原生标题栏覆层空操作并兼容单端口 `HTTP_PORT_PATTERN` 启动解析及单参数 `onPortChanged(newPort)` 回调，`v2.42.0+` 在 `main.js` `onPortChanged` 回调中完整保留 `computer_1.resetComputerBrowserDeniedState()` 状态重置，同时保留 `v2.40.0` 双端口回调与 `v2.34.0` 至 `v2.41.3` 向下兼容。
-- **AGY 无头命令行 `v1.5.17+` 原生支持与 Windows 门禁加固**（`agy_suite.py` · `src/patch_sites.py` · `src/build_ls.py`）
-  - `agy_suite.py` 的 `inspect`、`install`、`rollback` 原生识别独立 CLI 安装目录与 `agy(.exe)` 二进制，自动归档小写规范名 `agy.exe.orig_<ver>.bak`、清理已退出的 `.old` 残留句柄并落盘独立回执 `last_cli_install_receipt.json`，替换受阻时支持安全回退复原。
-  - 适配桌面端 `v2.36.0` 至 `v2.42.0+` 与命令行 `v1.5.17` 至 `v1.5.32+` 的 Go 标准库与业务位点升级，包含 `Site 1`（`http.Transport` `+0xb0` 偏移）、`Site 2`（`http2.setConfigDefaults` 23 字节客户端/服务端双分支尾部）、`Site 11`（桌面端 `v2.41.1+` 及命令行 `v1.5.32+` 识别官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过，盘符与 UNC 共享均可正常工作，缺失原生符号时强制拦截；旧版 `v2.24.0–v2.40.0` 桌面端与 `v1.5.17–v1.5.27` 命令行上该补丁为修复 `file://D:/` 双斜杠路径已知不兼容 `file://server/share/...` UNC 网络共享 URI，登记为旧版已知限制）、`Site 15`（`v2.38.0` 69 字节与 `v2.39.0+` 至 `v2.42.0+` 58 字节近跳区块及三代统一上下文与唯一性校验）、`Site 16`（兼容 `v2.41.1+` / CLI `v1.5.32+` 移除 2 字节对齐空指令后的 `+167` 无超时汇合点与 `v2.28.0` 至 `v2.40.0` `+169` 布局，并基于未修改 `ParameterSchema` 精确推导 `+0x28/+0x48/+0x50` 偏移以根治二次定位逐字节还原偏差）、`Site 17`（共享 `codeassistclient.newRefreshingTokenSource` 及命令行 `newUnifiedBase` 5 分钟改 20 分钟预刷新）、`Site 19`（动态定位器兼容命令行 `v1.5.32+` 目标序言 `66 90` 2 字节对齐空指令与唯一性校验）、`Site 20` 与 `Site 21`（兼容 `tracing.Select` 6 字节近跳及 `CALL SubagentsAndTasksIdle` 目标校验），并在 `build_ls.py` 的 Windows PE 路径补齐按名强制位点门禁。
+  - 适配 Electron 宿主 `v2.34.0`、`v2.35.1` 生命周期锚点：`ipcHandlers.js` 兼容 `hasCustomWindowControls(win)` 自绘标题栏窗口保护，避免在无原生标题栏覆盖层的窗口上触发异常；`main.js` 对齐新版 `onPortChanged` 回调并保留 `authBootstrap` 令牌签发与附属窗口隔离逻辑。
+- **AGY 无头命令行 `v1.5.17+` 原生支持**（`agy_suite.py` · `src/patch_sites.py` · `src/build_ls.py`）
+  - `agy_suite.py` 的 `inspect`、`install`、`rollback` 原生识别独立 CLI 安装目录与 `agy(.exe)` 二进制，自动归档 `agy.exe.orig_<ver>.bak` 并落盘独立回执 `last_cli_install_receipt.json`，替换受阻时支持安全回退复原。
+  - 适配命令行 `Site 19`（`[r8+0x12]` 唤醒状态机跳转）及被编译器内联至八个精确鉴权调用点的 `newRefreshingTokenSource` OAuth 预刷新窗口（`Site 17`，`5m -> 20m`）。
 - **二次定位逐字节还原加固与跨页重编码修复**（`src/patch_sites.py` · `tests/test_harness_guardrails.py`）
   - 修正 `x86_64` 下 `Site 16` 已补丁态符号特征回填与 `Site 21` 对 `.(*AgentState).SubagentsAndTasksIdle` 相对调用偏移的二次还原，确保已打补丁二进制二次定位生成的 `before` 字节与原厂文件 `SHA-256` 逐字节一致。
   - 将 macOS `ARM64` 动态 `Site 13` 升级为 `(ADRP, ADD, MOV)` 整体重编码以支持跨 `4KB` 页边界寻址；扩充 `V234AdaptationTests`、`V2351AdaptationTests` 回归单测并全部通过。
