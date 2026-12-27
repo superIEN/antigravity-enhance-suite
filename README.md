@@ -1,6 +1,6 @@
-# Antigravity Enhance Suite `v3.6.8`
+# Antigravity Enhance Suite `v3.6.9`
 
-一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` / `v2.25.0` / `v2.26.0` / `v2.27.0` / `v2.28.x` / `v2.29.0` / `v2.30.0` / `v2.31.0` / `v2.31.1` / `v2.31.2` / `v2.32.1` / `v2.32.2` / `v2.33.0` / `v2.34.0` / `v2.35.1` / `v2.35.2` / `v2.36.0` / `v2.37.0` / `v2.38.0` / `v2.39.0` / `v2.40.0` / `v2.41.1` / `v2.41.3` / `v2.42.0+` 及命令行 `v1.5.17` / `v1.5.18` / `v1.5.19` / `v1.5.20` / `v1.5.21` / `v1.5.22` / `v1.5.27` / `v1.5.32+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.29.0+` 原生上下文与配额指示器汉化联动、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护、防退化 Harness 三大工程护栏与深度专业中文汉化套件。
+一套面向 Google **Antigravity Desktop IDE** 与 **AGY CLI**（支持 **macOS Apple Silicon `arm64`** 与 **Windows `x86_64`**，桌面端 `v2.24.0` 至 `v2.43.1+` 及命令行 `v1.5.17` 至 `v1.6.4+`）的全栈稳定性增强、桌面端 1M 上下文窗口无符号地板解锁（彻底击穿云端 `256K / 512K / 768K` 远程降级封顶）、会话内工作项目与工作文件夹原生切换器、输入框顶部任务条 1M 上下文护航条与防误发「存档换窗」助手、官方 `v2.32.1+` SSH 远程开发窗口零串扰安全隔离、Windows 独占锁后台 WMI 自动换包守护、后台任务/子智能体响应式唤醒死锁双层根治、会话媒体 `18 MB` 自适应预算守护与防退化 Harness 三大工程护栏套件。自 Antigravity `v2.43.1` 起官方已原生内置简体中文，核心主线已退役自建 DOM 汉化引擎，全面让位于官方原生多语言界面。
 
 > 版本演进与更新详情请参阅 [CHANGELOG.md](./CHANGELOG.md) 或仓库 [Releases](https://github.com/superIEN/antigravity-enhance-suite/releases) 页面。
 
@@ -12,7 +12,7 @@
 
 | 分支名称 | 定位与适用场景 | 包含核心能力与差异说明 | 对应审核报告 / PR |
 | :--- | :--- | :--- | :--- |
-| **[`main`](https://github.com/superIEN/antigravity-enhance-suite/tree/main)**<br>*(默认推荐)* | **核心稳定主线**<br>追求零额外 RPC 请求负担、零界面布局抖动、极简一行思考摘要的日常主力环境 | Go 服务端 Sites 1–23（`983,040` 上下文真实解锁 + `256 MB` 轨迹物理体积上限 + HTTP/2 防断流 + 响应式唤醒死锁双层根治）、Electron 宿主 8 项加固、深度专业汉化、集合差分看门狗、`18 MB` 媒体自适应守护、Harness 工程护栏 | 主线基线（**严禁直接合入高频实验性 UI 组件**） |
+| **[`main`](https://github.com/superIEN/antigravity-enhance-suite/tree/main)**<br>*(默认推荐)* | **核心稳定主线**<br>追求零额外负担、零界面布局抖动、原生官方多语言体验的日常主力环境 | Go 服务端 Sites 1–23（`983,040` 上下文真实解锁 + `256 MB` 轨迹物理体积上限 + HTTP/2 防断流 + 响应式唤醒死锁双层根治）、Electron 宿主 8 项加固、会话内工作项目与工作文件夹切换器、集合差分看门狗、`18 MB` 媒体自适应守护、Harness 工程护栏 | 主线基线（**严禁直接合入高频实验性 UI 组件**） |
 | **[`optional/hud-thinking-stream`](https://github.com/superIEN/antigravity-enhance-suite/tree/optional/hud-thinking-stream)** | **可选增强演进主分支**<br>供贡献者针对「思考流同传与快慢双层 Mission HUD」提交后续修订 PR 并经维护者审阅合入 | 作为实验性 UI 增强组件的独立演进靶标分支（PR 基底分支） | [PR #4](https://github.com/superIEN/antigravity-enhance-suite/pull/4) · [《PR #4 综合技术审核报告》](./docs/reviews/PR4_v3.5.0_Review_Report.md) |
 | **[`optional/pr4-v3.5.0-hud-thinking`](https://github.com/superIEN/antigravity-enhance-suite/tree/optional/pr4-v3.5.0-hud-thinking)** | **PR #4 (`v3.5.0`) 完整代码快照分支**<br>供希望立即体验「思考过程流式实时中译 + 自动展开/折叠 + 快慢双层防走偏看板」的使用者直接拉取或附加合并 | 在 `main` (`v3.4.0`) 基础上完整附加 `@sorry-makerT-T` 提交的 `v3.5.0` 思考流实时中文同传、快慢双层 Mission HUD 与设置面板双开关（ Commit `fd84bc1`） | [《PR #4 (`v3.5.0`) 综合技术审核报告》](./docs/reviews/PR4_v3.5.0_Review_Report.md) |
 
@@ -55,19 +55,20 @@ python3 agy_suite.py install --hot-inject
      - **Site 21 (`(*AgentExecutor).startMessageWatcherLocked.func2.1-range1`)**：穿透 `SubagentsAndTasksIdle` 与 `*prevIdle` 边沿锁，消除并发后台任务完成时的唤醒信号丢失。
    - **多模态媒体压缩、流式 UTF-8 容错、15/16/30 槽位自动重试与 OAuth2 20m 预刷新（Sites 7–14, 17–18）**：其中 `Site 11` 在桌面端 `v2.41.1+` 及命令行 `v1.5.32+` 已由官方原生 `fs.normalizeTwoSlashWindowsDriveURI` 修复并自动跳过（盘符与 UNC 网络共享路径均正常）；`v2.24.0–v2.40.0` 旧版桌面端及命令行 `v1.5.17–v1.5.27` 上 `Site 11` 为修复双斜杠盘符路径 `file://D:/` 会剥离 `"//"` 前缀，已知不兼容 `file://server/share/...` 形式的 UNC 网络共享 URI。
 
-2. **Electron 宿主（`app.asar`）8 项受控生命周期加固（兼容 macOS & Windows `v2.24.0–v2.42.0+`）**
+2. **Electron 宿主（`app.asar`）8 项受控生命周期加固（兼容 macOS & Windows `v2.24.0–v2.43.1+`）**
    - **`v2.29.0–v2.30.0` `BaseWindow` + `WebContentsView` (`hubWcv`) 宿主适配**：全面兼容 `getHubWindows()`、`getHubWebContents(win)` 与 `resolveHubWindowFromWebContents(wc)`，并在Windows 在线安装遭遇 `app.asar` 独占锁（`[WinError 32]`）时自动拉起脱离 Job Object 的 **WMI 后台延迟原子换包守护（`deferred_asar_swapper.py`）**。
    - **`storage.js`**：原生兼容 `v2.30.0` 新增的 `this.writeChain` 串行写入队列、`.corrupt-*.bak` 损坏恢复与 `getItemsSync()` 同步读取接口（在旧版上提供完整写入队列补丁），默认注入 `contextUsageIndicatorEnabled: "true"`（尊重用户手动开关选择）。
    - **`languageServer.js`**：子进程局部句柄追踪、`timer` TDZ 修复、`child.kill('SIGKILL')` 有界终止、`stderr` 1500ms 有界排空与端口冲突自动回退动态端口 `0`。
    - **`ipcHandlers.js` & `preload.js`**：主框架来源与实时 `getLsPort()` 端口绑定校验（`isTrustedAgySender`）、新端口首屏同步预注入 `REQUIRED_FLAGS` 与 `window.nativeStorage` 桥接同步。
    - **`utils.js` & `main.js`**：基于 `SHA-256`、字节长度与版本回执绑定的受控增强加载器（`attachControlledEnhancement`，已解除 `selfUtilsSha` 自指死锁）。
 
-3. **深度专业中文汉化、集合差分看门狗与媒体预算守护（`src/agy-enhance-loader.js` & `src/compress_tempmedia.py`）**
+3. **会话内工作项目与工作文件夹切换器、集合差分看门狗与媒体预算守护（`src/agy-enhance-loader.js` & `src/compress_tempmedia.py`）**
+   - **会话内工作项目与工作文件夹原生切换器（`#agy-project-switcher-btn`）**：内嵌于顶部标题栏面包屑正右侧（带 `-webkit-app-region: no-drag`，零遮挡、不冲突），点击展开 Shadow DOM 独立面板，支持搜索与切换当前会话所属项目（`UpdateConversationAnnotations`）、原地增/换/删当前项目绑定的本地工作文件夹（调用系统原生文件夹选择框并完整保留非本地资源）、以及选取任意本地目录直接复用或创建项目并无刷新切入新会话以立即生效命令工作目录（可选同步复制交接词）；同时全面退役旧版自建 DOM 汉化引擎，完全保留官方 `v2.43.1+` 原生简体中文界面。
    - **按 ID 集合差分（Set-Diff）+ 双源 1:1 归一的响应式唤醒看门狗**：精确捕获同数量任务替换（`{bg-a, bg-b} -> {bg-b, bg-c}`），折叠 `backgroundTasksUpdate`/`pendingAgentMessagesUpdate` 与 `globalThis.__asu` 稀疏补丁，将 Provider 行与运行中 `invokeSubagent` 步骤 1:1 归一为 `step:N`，并在 Mission HUD 顶栏右侧提供 `#m-wd`（`后台 N` / `等待接管` / `已接管`）实时状态胶囊。
    - **`WeakMap` React Fiber 缓存（含空值命中）与 250ms HUD 合并节流**。
    - **输入框顶部任务条 1M 上下文护航条（`#agy-ctx-guard`，方案三默认，零底栏占位）**：收在输入框上方 Mission HUD 顶栏右上角，实时展示 `已用K / 上限K · 压N`（50 万起琥珀色、65 万起朱红色）与防误发 **「存档换窗」** 按钮，点击仅往空输入框填入结构化交接话术（绝不自动发送、绝不覆盖已有草稿、中文输入法组字期静默、绝不误折叠任务条），富文本/草稿冲突时自动安全退回剪贴板；纯问答无任务阶段时亦保持顶栏紧凑可见。
    - **原生宽度零覆盖**：尊重官方对话与阅读宽度布局，全面移除旧版宽屏 CSS 覆写。
-   - **`983,040` 上下文计量环（`#agy-ctx-ring-pill`）、思考流单句定性摘要（含 `nextToolDesc` 推导）与 `<subagent_message>` 裸标签净化**。
+   - **`983,040` 上下文计量环（`#agy-ctx-ring-pill`）与 `<subagent_message>` 裸标签净化**。
    - **会话媒体库 `18 MB` Base64 二阶段自适应预算压缩器（`src/compress_tempmedia.py`）**：基于 `_bak_orig` 无损备份执行自适应重编码，带 `fcntl.flock` 目录锁、白底 Alpha 合成、EXIF 旋转校正与非图视频媒体诚实核算。
 
 4. **AGY 防退化 Harness 三项工程护栏（`guardrails/`）**
@@ -89,7 +90,7 @@ antigravity-enhance-suite/
 │   ├── build_ls.py                       # language_server(.exe) 补丁构建、Hardened Runtime/allow-jit 签名与校验器
 │   ├── build_asar.py                     # Electron app.asar 宿主补丁构建与 SHA-256 块校验器
 │   ├── asar_inject_and_rollback.py       # macOS app.asar 隔离构建、原子安装、CDP 热注入与多目标回滚工具
-│   ├── agy-enhance-loader.js             # 渲染层深度汉化、集合差分看门狗、#m-wd 态势托盘与 983k 上下文环运行时
+│   ├── agy-enhance-loader.js             # 渲染层项目与文件夹切换器、集合差分看门狗、1M 护航条与上下文环运行时
 │   ├── hot_inject.py                     # 基于 Chrome DevTools Protocol (CDP) 的跨平台在线热注入工具
 │   ├── upgrade_db_context_limit.py       # SQLite (.db) 结构化 Protobuf Wire 树 256k/512k/786k -> 983,040 Fail-Safe 无损升级器
 │   └── compress_tempmedia.py             # 会话级 18MB Base64 二阶段自适应预算媒体压缩与守护工具
@@ -100,8 +101,8 @@ antigravity-enhance-suite/
 │   ├── substance_verifier.py             # 护栏 3：防旁路死字典假接线、AST 调用图与受控进程实证验收器
 │   └── entrypoint_registry.json          # 不可变正常入口登记表
 ├── tests/
-│   ├── test_harness_guardrails.py        # 护栏与 v2.33.0 / Site 22 v2 / RunOnce 全套 21 项单元测试
-│   ├── verify_loader_sandbox.mjs         # 桌面增强 Loader 10 大项（含方案三护航条与 Grok 10 项极限并发探针）沙箱自验套件
+│   ├── test_harness_guardrails.py        # 护栏与跨代补丁回归单元测试套件
+│   ├── verify_loader_sandbox.mjs         # 桌面增强 Loader 10 大项（含切换器、护航条与看门狗探针）沙箱自验套件
 │   └── fixtures/
 │       └── real_transcript_headers_fixture.jsonl
 ├── docs/

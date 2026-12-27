@@ -4,6 +4,18 @@
 
 ---
 
+## [v3.6.9] - 2026-12-27
+
+### 主要更新
+- **官方 Antigravity 桌面端 `v2.43.1+` 与 AGY 命令行 `v1.6.4+` 全栈适配**（`src/patch_sites.py` · `src/build_asar.py` · `tests/test_harness_guardrails.py`）
+  - **Go 服务端位点适配**：`Site 13` 优先匹配真实实现函数 `utils.isRetryableAPIError` 以避开 `v2.43.1` 新增的 128 字节导出包装函数 `utils.IsRetryableAPIError`；`Site 15` 统一 `v2.39.0` 至 `v2.43.1+` 与命令行 `v1.6.4+` 的 58 字节 `runTaskListeners` 区间，并在二次定位时依据 `CALL time.NewTimer` 后未修改帧存储精确区分 `[rsp+0x2a0]` 与 `[rsp+0x2b0]`；`Site 16` 适配官方退役 `waitInBackground` 后的 `(*RunCommandTool).runCommand` 88 字节动态控制块（紧邻 `CALL tools.backgroundTaskTitle`，非守护后台命令默认 60 秒主动唤醒并保持 `rsi` 活出指针与二次逐字节还原）；`Site 20` 新增 `v2.43.1+` 与命令行 `v1.6.4+` 的 `jz +0x6c; [rsp+0xe0]` 候选模式。
+  - **预加载特性开关补齐**：`src/build_asar.py` 与 `src/agy-enhance-loader.js` 同步开启 `enable-move-conversation-to-project`。
+- **退役自建 DOM 汉化引擎并新增会话内工作项目与工作文件夹切换器**（`src/agy-enhance-loader.js` · `tests/verify_loader_sandbox.mjs`）
+  - **自建汉化彻底退役**：鉴于官方 `v2.43.1` 已原生内置简体中文，移除自建 `DICT_STD` 词典、全页文本节点与 placeholder 扫描热路径、思考过程英翻中覆写、设置页语言行及 `Alt+L` 快捷键，完全保留官方原生界面与低 CPU 占用。
+  - **会话内工作项目与工作文件夹切换器**：在顶部标题栏面包屑紧右侧内嵌非遮挡触发按钮（`-webkit-app-region: no-drag`）与 Shadow DOM 独立弹出面板，支持查看与切换当前会话所属项目（`UpdateConversationAnnotations`）、原地增删改当前项目绑定的本地工作文件夹（调用原生系统目录选择框并通过先读后写完整保留非本地资源），以及直接选取任意本地目录自动复用或新建项目并无刷新切入新会话（可选同步复制交接词）。
+
+---
+
 ## [v3.6.8] - 2026-12-21
 
 ### 主要更新

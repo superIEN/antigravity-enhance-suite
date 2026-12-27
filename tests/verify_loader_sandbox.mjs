@@ -2,15 +2,17 @@
 /**
  * Antigravity Desktop Enhance Loader (v3.6.0-macos-merged) 真实沙箱与 DOM 自验脚本
  *
- * 完整实测验证以下 8 大核心验收条件：
- * 1. 界面中文化与动态流状态翻译（含 trackedTextNodes / lastWritten 防 MutationObserver 死循环守卫 + Alt+L 无损还原）；
+ * 完整实测验证以下 10 大核心验收条件：
+ * 1. 自建 DOM 汉化退役核验（绝不覆写官方中/英文文案、不篡改输入框 placeholder、不注入设置页语言行、移除 Alt+L）；
  * 2. 原生宽度零覆盖守卫（停用宽屏 CSS 接管）与基础样式挂载（#agy-enhance-scoped-style）；
  * 3. 真实步骤轨迹 HUD（#agy-mission-hud-host Shadow DOM，基于实际 stepsInSlice 轨迹与 GetModelResponse）；
  * 4. <subagent_message> / Ahmad 等子 Agent 唤醒裸标签与内部包装文本清洗；
- * 5. 前端响应式唤醒看门狗（evaluateReactiveWakeupWatchdog / triggerNativeSystemWakeupRpc / getWakeupWatchdogState 三大触发条件与 45s 冷却守卫）；
- * 6. 1M 上下文环（#agy-ctx-ring-pill 实时 Fiber Token 计算与 hover/pin 展示）及配额重置动态提示翻译；
+ * 5. 前端响应式唤醒看门狗（evaluateReactiveWakeupWatchdog / triggerNativeSystemWakeupRpc / getWakeupWatchdogState 三大触发条件、45s 冷却守卫与 10 项极限探针）；
+ * 6. 1M 上下文环（#agy-ctx-ring-pill 实时 Fiber Token 计算与 hover/pin 展示）及官方指示器自动退让；
  * 7. 过滤无用 Google 内部工作区菜单项（CitC / Cog / ABFS）与 macOS (/var/folders/.../T/agy_, /tmp/agy_) + Windows (\AppData\Local\Temp\agy_) 临时诊断目录；
- * 8. 保全本机并发会话 e93889f8 的思考与工具流折叠展开修复（onCollapsibleClickCapture、.agy-think-inline-summary）及 macOS setTitleBarOverlay 平台守卫。
+ * 8. 会话内工作项目与工作文件夹切换器（标题栏无遮挡内嵌、路径 URI 双向转换、项目迁移、文件夹增换删保非本地资源、选新文件夹直开与 router 无刷新导航、Esc/外点关闭）；
+ * 9. 方案三任务顶栏右上角 1M 上下文护航条（#agy-ctx-guard）与防误发填词守卫；
+ * 10. Mode C 挂起与无损卸载还原（dispose 零 DOM 残留与 macOS/Windows 标题栏平台守卫）。
  */
 
 import assert from 'node:assert/strict';
@@ -368,25 +370,64 @@ class MockElement extends MockNode {
   set innerHTML(html) {
     this._rawHtml = String(html);
     this.childNodes = [];
-    // Parse id="..." elements inside shadow/custom HTML so getElementById / querySelector works
-    const tagRe = /<([a-zA-Z0-9-]+)([^>]*)>([^<]*)/g;
+    // Parse element tags, closing tags, attributes (id/class/title/type/value/data-*/disabled/checked) and text nodes
+    const voidTags = new Set(['input', 'br', 'hr', 'img', 'meta', 'link', 'path', 'circle']);
+    const tokenRe = /<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>]*)?)\s*(\/?)>|([^<]+)/g;
     let m;
     const stack = [this];
-    while ((m = tagRe.exec(this._rawHtml)) !== null) {
-      const tag = m[1];
-      const attrStr = m[2] || '';
-      const innerTxt = m[3] || '';
+    let insideStyle = false;
+    while ((m = tokenRe.exec(this._rawHtml)) !== null) {
+      if (m[1]) {
+        const closeTag = m[1].toLowerCase();
+        if (closeTag === 'style') insideStyle = false;
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].tagName.toLowerCase() === closeTag) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+      if (m[5] !== undefined) {
+        if (!insideStyle && m[5].trim()) {
+          stack[stack.length - 1].appendChild(new MockTextNode(m[5]));
+        }
+        continue;
+      }
+      const tag = m[2];
+      const tagLower = tag.toLowerCase();
+      const attrStr = m[3] || '';
+      const selfClosing = Boolean(m[4]) || voidTags.has(tagLower);
+      if (tagLower === 'style') {
+        insideStyle = true;
+        continue;
+      }
+      if (insideStyle) continue;
       const el = new MockElement(tag);
-      const idM = attrStr.match(/\bid="([^"]+)"/);
-      if (idM) el.setAttribute('id', idM[1]);
-      const clsM = attrStr.match(/\bclass="([^"]+)"/);
-      if (clsM) el.className = clsM[1];
-      const titleM = attrStr.match(/\btitle="([^"]+)"/);
-      if (titleM) el.setAttribute('title', titleM[1]);
-      if (innerTxt.trim()) {
-        el.appendChild(new MockTextNode(innerTxt));
+      const attrRe = /([a-zA-Z0-9_:-]+)(?:="([^"]*)")?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr)) !== null) {
+        const k = am[1];
+        const v = am[2] !== undefined ? am[2] : '';
+        if (k === 'id') el.setAttribute('id', v);
+        else if (k === 'class') el.className = v;
+        else if (k === 'value') {
+          el.value = v;
+          el.setAttribute('value', v);
+        } else if (k === 'checked') {
+          el.checked = true;
+          el.setAttribute('checked', '');
+        } else if (k === 'disabled') {
+          el.disabled = true;
+          el.setAttribute('disabled', '');
+        } else {
+          el.setAttribute(k, v);
+        }
       }
       stack[stack.length - 1].appendChild(el);
+      if (!selfClosing) {
+        stack.push(el);
+      }
     }
   }
   attachShadow() {
@@ -503,11 +544,64 @@ async function runVerification() {
 
   const TEST_CID = '3fa9c42a-a5c7-42ab-ad7b-0bea0050088d';
 
+  // Root element with React Fiber exposing Redux store & TanStack router for switcher tests
+  const rootEl = new MockElement('DIV');
+  rootEl.id = 'root';
+  bodyEl.appendChild(rootEl);
+
+  const reduxDispatched = [];
+  const routerNavCalls = [];
+  const mockReduxStore = {
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          [TEST_CID]: {
+            trajectoryMetadata: { projectId: 'proj-alpha' }
+          }
+        }
+      },
+      newConvoResourceSelector: {
+        isMagicWorkspaceSelected: false,
+        lastSelectedProjectId: 'proj-alpha'
+      }
+    }),
+    dispatch: (action) => reduxDispatched.push(action)
+  };
+  const mockRouter = {
+    buildLocation: ({ to }) => ({ pathname: to }),
+    navigate: (opts) => routerNavCalls.push(opts)
+  };
+  rootEl.__reactContainer$test = {
+    memoizedProps: { value: { store: mockReduxStore } },
+    child: {
+      memoizedProps: { value: mockRouter },
+      child: null,
+      sibling: null
+    },
+    sibling: null
+  };
+
+  // Top-left Titlebar Breadcrumb (<div class="agy-layout-vars"> -> <div class="flex items-center min-w-0"> -> <nav><ol>...)
+  const titlebarLeft = new MockElement('DIV');
+  titlebarLeft.className = 'agy-layout-vars flex items-center gap-1 min-w-0 pl-2';
+  const gqeWrap = new MockElement('DIV');
+  gqeWrap.className = 'flex items-center min-w-0';
+  const breadcrumbNav = new MockElement('NAV');
+  breadcrumbNav.className = 'flex items-center overflow-hidden min-w-0';
+  const breadcrumbOl = new MockElement('OL');
+  const breadcrumbLi = new MockElement('LI');
+  breadcrumbLi.textContent = '工作区示例 / 维护会话';
+  breadcrumbOl.appendChild(breadcrumbLi);
+  breadcrumbNav.appendChild(breadcrumbOl);
+  gqeWrap.appendChild(breadcrumbNav);
+  titlebarLeft.appendChild(gqeWrap);
+  rootEl.appendChild(titlebarLeft);
+
   // Conversation View + Autoscroll Viewport with React Fiber State
   const convView = new MockElement('DIV');
   convView.setAttribute('data-testid', 'conversation-view');
   convView.setAttribute('data-cascade-id', TEST_CID);
-  bodyEl.appendChild(convView);
+  rootEl.appendChild(convView);
 
   const autoscrollVp = new MockElement('DIV');
   autoscrollVp.setAttribute('data-testid', 'autoscroll-viewport');
@@ -594,11 +688,16 @@ async function runVerification() {
     return: null
   };
 
-  // UI Elements for Localization & Dynamic Stream Status Translation
+  // Official UI Elements (must remain untouched after self-built DOM localization retirement)
   const uiButton = new MockElement('BUTTON');
-  const uiBtnText = new MockTextNode('New Conversation');
+  const uiBtnText = new MockTextNode('新建会话');
   uiButton.appendChild(uiBtnText);
   bodyEl.appendChild(uiButton);
+
+  const enLabelSpan = new MockElement('SPAN');
+  const enLabelText = new MockTextNode('New Conversation');
+  enLabelSpan.appendChild(enLabelText);
+  bodyEl.appendChild(enLabelSpan);
 
   const quotaSpan = new MockElement('SPAN');
   const quotaText = new MockTextNode(
@@ -608,8 +707,19 @@ async function runVerification() {
   bodyEl.appendChild(quotaSpan);
 
   const searchInput = new MockElement('INPUT');
-  searchInput.setAttribute('placeholder', 'Search conversations...');
+  searchInput.setAttribute('placeholder', '搜索会话…');
   bodyEl.appendChild(searchInput);
+
+  // Mock Settings Modal Appearance card (must NOT get legacy #agy-settings-lang-row injected)
+  const settingsModal = new MockElement('DIV');
+  settingsModal.className = 'settings-modal-container';
+  const themeCard = new MockElement('DIV');
+  themeCard.className = 'divide-y divide-border';
+  const sysBtn = new MockElement('BUTTON');
+  sysBtn.setAttribute('aria-label', 'System');
+  themeCard.appendChild(sysBtn);
+  settingsModal.appendChild(themeCard);
+  bodyEl.appendChild(settingsModal);
 
   // Leaked <subagent_message> / Ahmad raw dump inside prose
   const proseDiv = new MockElement('DIV');
@@ -623,61 +733,17 @@ async function runVerification() {
   proseDiv.appendChild(prosePre);
   convView.appendChild(proseDiv);
 
-  // Thinking collapsible button + sibling body div (e93889f8 feature)
+  // Native thinking collapsible button (must stay native without injected .agy-think-inline-summary)
   const thinkWrap = new MockElement('DIV');
   const thinkBtn = new MockElement('BUTTON');
   thinkBtn.setAttribute('data-testid', 'thinking-collapsible-trigger');
   thinkBtn.setAttribute('aria-expanded', 'true');
   const thinkLabelSpan = new MockElement('SPAN');
-  thinkLabelSpan.textContent = 'Thought for 6s';
-  const thinkSvg = new MockElement('SVG');
+  thinkLabelSpan.textContent = '思考了 6 秒';
   thinkBtn.appendChild(thinkLabelSpan);
-  thinkBtn.appendChild(thinkSvg);
-  thinkBtn.__reactFiber$test = {
-    memoizedProps: {
-      thinking: '【本步意图】排查 ipcHandlers.js 中 fs_1 未定义的潜在缺陷'
-    },
-    return: null
-  };
-  const thinkBodyDiv = new MockElement('DIV');
-  thinkBodyDiv.textContent = 'Detailed thinking content';
   thinkWrap.appendChild(thinkBtn);
-  thinkWrap.appendChild(thinkBodyDiv);
+  thinkWrap.appendChild(new MockElement('DIV'));
   convView.appendChild(thinkWrap);
-
-  // Second thinking collapsible button with English thinking + grpSteps nextToolDesc derivation (e93889f8 lines 2965-2979)
-  const thinkWrap2 = new MockElement('DIV');
-  const thinkBtn2 = new MockElement('BUTTON');
-  thinkBtn2.setAttribute('data-testid', 'thinking-collapsible-trigger');
-  thinkBtn2.setAttribute('aria-expanded', 'true');
-  const thinkLabelSpan2 = new MockElement('SPAN');
-  thinkLabelSpan2.textContent = 'Thought for 3s';
-  thinkBtn2.appendChild(thinkLabelSpan2);
-  const step0 = {
-    status: 3,
-    step: { case: 'plannerResponse', value: { thinking: 'Let us inspect the ASAR header offset and verify SHA256.' } },
-    metadata: { sourceTrajectoryStepInfo: { stepIndex: 10 } }
-  };
-  const step1 = {
-    status: 3,
-    step: { case: 'generic', value: { args: { Path: '/Users/ien/agy治理/02_desktop_enhance/asar_inject_and_rollback.py' } } },
-    metadata: { toolCall: { name: 'read_file' }, sourceTrajectoryStepInfo: { stepIndex: 11 } }
-  };
-  thinkBtn2.__reactFiber$test = {
-    memoizedProps: {
-      thinking: 'Let us inspect the ASAR header offset and verify SHA256.',
-      step: step0
-    },
-    return: {
-      memoizedProps: {
-        steps: [step0, step1]
-      },
-      return: null
-    }
-  };
-  thinkWrap2.appendChild(thinkBtn2);
-  thinkWrap2.appendChild(new MockElement('DIV'));
-  convView.appendChild(thinkWrap2);
 
   // Workspace dropdown items (Google internal & temp diagnostic folders on macOS + Windows + non-temp false positive check)
   const menuContainer = new MockElement('DIV');
@@ -725,11 +791,63 @@ async function runVerification() {
   agentInputBox.appendChild(footerEl);
   bodyEl.appendChild(agentInputBox);
 
-  // Track RPC calls & TitleBarOverlay calls
+  // Track RPC calls, dialog picks, project backend mock & TitleBarOverlay calls
   const fetchCalls = [];
   let titleBarOverlayCalls = [];
   let currentPlatform = 'MacIntel';
   let currentNowMs = 1793479200000;
+  const dialogPickQueue = [];
+  const locationAssignCalls = [];
+
+  const mockProjectsDb = new Map([
+    [
+      'proj-alpha',
+      {
+        id: 'proj-alpha',
+        name: '工作区示例',
+        archived: false,
+        settings: { fileAccessPolicy: 1 },
+        projectResources: {
+          resources: [
+            { folderUri: 'file:///d%3A/%E5%B7%A5%E4%BD%9C%E5%8C%BA%E7%A4%BA%E4%BE%8B' },
+            { remoteResource: { type: 'drive', id: 'keep-me-intact' } },
+            { folderUri: 'vscode-remote://ssh-remote+host/work' }
+          ]
+        }
+      }
+    ],
+    [
+      'proj-beta',
+      {
+        id: 'proj-beta',
+        name: '增强套件仓',
+        archived: false,
+        projectResources: {
+          resources: [{ gitFolder: { folderUri: 'file:///c%3A/work/antigravity-enhance-suite' } }]
+        }
+      }
+    ],
+    [
+      'proj-archived',
+      {
+        id: 'proj-archived',
+        name: '已归档旧项目',
+        archived: true,
+        projectResources: { resources: [{ folderUri: 'file:///c%3A/old' }] }
+      }
+    ],
+    [
+      'proj-temp-diag',
+      {
+        id: 'proj-temp-diag',
+        name: 'C:\\Users\\ien\\AppData\\Local\\Temp\\agy_probe_1',
+        archived: false,
+        projectResources: {
+          resources: [{ folderUri: 'file:///c%3A/Users/ien/AppData/Local/Temp/agy_probe_1' }]
+        }
+      }
+    ]
+  ]);
 
   const storageMap = new Map();
   const localStorageMock = {
@@ -738,6 +856,7 @@ async function runVerification() {
     removeItem: (k) => storageMap.delete(k)
   };
 
+  let bridgePrefsCb = null;
   const bridgeMock = {
     getPreferences: async () => ({
       schemaVersion: 3,
@@ -748,7 +867,12 @@ async function runVerification() {
     }),
     updatePreferences: async (patch) => ({ revision: 2 }),
     backupLegacyFlags: async () => true,
-    onPreferencesChanged: () => () => {},
+    onPreferencesChanged: (cb) => {
+      bridgePrefsCb = cb;
+      return () => {
+        bridgePrefsCb = null;
+      };
+    },
     setTitleBarOverlay: async (opts) => {
       titleBarOverlayCalls.push(opts);
     }
@@ -782,7 +906,11 @@ async function runVerification() {
     location: {
       origin: 'https://127.0.0.1:58123',
       pathname: `/c/${TEST_CID}`,
-      search: ''
+      search: '',
+      assign: (u) => locationAssignCalls.push(u)
+    },
+    dialog: {
+      showOpenDialog: async () => (dialogPickQueue.length > 0 ? dialogPickQueue.shift() : null)
     },
     navigator: {
       get platform() {
@@ -821,6 +949,61 @@ async function runVerification() {
           })
         };
       }
+      if (String(url).endsWith('/ListProjects')) {
+        if (win.__simulateNextListProjectsHttp500) {
+          win.__simulateNextListProjectsHttp500 = false;
+          return {
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ message: 'ListProjects Backend Unavailable' })
+          };
+        }
+        if (win.__simulateNextListProjectsMalformedJson) {
+          win.__simulateNextListProjectsMalformedJson = false;
+          return {
+            ok: true,
+            status: 200,
+            text: async () => '{"projectIds":['
+          };
+        }
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ projectIds: Array.from(mockProjectsDb.keys()) })
+        };
+      }
+      if (String(url).endsWith('/ReadProjects')) {
+        const ids = Array.isArray(bodyObj?.ids) ? bodyObj.ids : [];
+        const projects = ids.map((id) => mockProjectsDb.get(id)).filter(Boolean);
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ projects })
+        };
+      }
+      if (String(url).endsWith('/ReadProject')) {
+        const proj = mockProjectsDb.get(bodyObj?.id);
+        return {
+          ok: Boolean(proj),
+          status: proj ? 200 : 404,
+          text: async () => JSON.stringify(proj ? { project: JSON.parse(JSON.stringify(proj)) } : { notFoundOnDisk: true })
+        };
+      }
+      if (String(url).endsWith('/UpdateProject')) {
+        const proj = bodyObj?.project;
+        if (proj && proj.id) {
+          mockProjectsDb.set(proj.id, JSON.parse(JSON.stringify(proj)));
+        }
+        return { ok: true, text: async () => '{}' };
+      }
+      if (String(url).endsWith('/CreateProject')) {
+        const proj = bodyObj?.project;
+        if (proj && proj.id) {
+          mockProjectsDb.set(proj.id, JSON.parse(JSON.stringify(proj)));
+        }
+        return { ok: true, text: async () => '{}' };
+      }
+      if (String(url).endsWith('/UpdateConversationAnnotations')) {
+        return { ok: true, text: async () => '{}' };
+      }
       if (String(url).endsWith('/SendAgentMessage') && win.__simulateNextWakeupHttp500) {
         win.__simulateNextWakeupHttp500 = false;
         return { ok: false, status: 500, json: async () => ({ error: 'Internal Server Error' }) };
@@ -830,7 +1013,7 @@ async function runVerification() {
         win.__holdNextWakeupFetch = null;
         return await handler(url, opts);
       }
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, text: async () => '{}', json: async () => ({}) };
     }
   });
   win.window = win;
@@ -850,32 +1033,38 @@ async function runVerification() {
   await new Promise((r) => setTimeout(r, 20));
 
   // -------------------------------------------------------------------------
-  // Verification 1: UI Chinese Localization, Dynamic Quota Translation & Loop Guard
+  // Verification 1: Self-Built DOM Localization Retired (Zero Host Text Mutation)
   // -------------------------------------------------------------------------
-  assert.notEqual(uiBtnText.nodeValue, 'New Conversation', 'UI button should be translated to Chinese');
-  assert.match(uiBtnText.nodeValue, /新对话|新建会话|新建对话/, 'New Conversation translated to Chinese');
-  const writesAfterInit = uiBtnText.mutationWriteCount;
-  // Trigger MutationObserver with same node to verify trackedTextNodes/lastWritten loop guard
-  for (const obs of activeMutationObservers) {
-    obs._notify([{ type: 'characterData', target: uiBtnText }]);
-  }
+  assert.equal(uiBtnText.nodeValue, '新建会话', 'Official Chinese UI text must stay untouched');
+  assert.equal(enLabelText.nodeValue, 'New Conversation', 'Official English UI text must NOT be rewritten');
   assert.equal(
-    uiBtnText.mutationWriteCount,
-    writesAfterInit,
-    'trackedTextNodes/lastWritten must prevent re-writing already translated textNode (zero MutationObserver loop)'
+    enLabelText.mutationWriteCount,
+    0,
+    'Retired localization must perform zero writes to host text nodes'
   );
-  assert.match(
+  assert.equal(
     quotaText.nodeValue,
-    /达到本周额度上限.*重置/,
-    'Dynamic quota reset notice must be translated to Chinese'
+    'You have hit your weekly limit, it refreshes in 4 hours.',
+    'Dynamic host quota notice must stay untouched'
   );
-  assert.notEqual(
+  assert.equal(
     searchInput.getAttribute('placeholder'),
-    'Search conversations...',
-    'Input placeholder must be translated'
+    '搜索会话…',
+    'Input placeholder must stay untouched'
   );
+  assert.equal(
+    doc.getElementById('agy-settings-lang-row'),
+    null,
+    'Legacy settings interface language row must NOT be injected'
+  );
+  assert.equal(
+    thinkBtn.querySelector('.agy-think-inline-summary'),
+    null,
+    'Native thinking trigger must NOT be overridden with translated inline summaries'
+  );
+  assert.equal(thinkLabelSpan.textContent, '思考了 6 秒', 'Native Chinese thinking header must stay untouched');
   console.log(
-    `  [PASS 1] 界面汉化、配额动态翻译与防死循环守卫通过: "${uiBtnText.nodeValue}" | "${quotaText.nodeValue}"`
+    '  [PASS 1] 自建 DOM 汉化退役核验通过（官方中/英文文案、placeholder、设置页与思考头均零篡改）'
   );
 
   // -------------------------------------------------------------------------
@@ -914,7 +1103,7 @@ async function runVerification() {
   const hudRtText = hudHost.shadowRoot.getElementById('m-rt-text')?.textContent || '';
   assert.equal(hudGoal, '推进苹果端桌面增强三方合并与沙箱核验', 'Mission HUD goal must reflect real trajectory summary');
   assert.equal(hudPhase, '1 / 2', 'Mission HUD phase counter must reflect 1 done / 2 total');
-  assert.match(hudRtText, /正在运行：运行 sandbox 测试验证/, 'Mission HUD runtime bar must display active step');
+  assert.match(hudRtText, /正在运行：Run sandbox tests/, 'Mission HUD runtime bar must display active step');
   console.log(`  [PASS 3] 真实步骤轨迹 Mission HUD 核验通过: goal="${hudGoal}" (${hudPhase}), rt="${hudRtText}"`);
 
   // -------------------------------------------------------------------------
@@ -1444,9 +1633,10 @@ async function runVerification() {
   assert.equal(ringText, '23% · 225k', 'Context ring must compute exact 225k / 1M (23%) from Fiber usage');
   assert.equal(ringArc?.getAttribute('stroke'), '#10b981', 'Context ring stroke color must be green (<55%)');
 
-  // Verify v2.29.0 flags & official context-usage-indicator / context-usage-panel integration
+  // Verify v2.29.0 / v2.43.1 flags & official context-usage-indicator automatic yield
   const savedFlags = JSON.parse(win.localStorage.getItem('jetski.developer.customFlagOverrides') || '{}');
   assert.equal(savedFlags['enable-context-usage-indicator'], true, 'enable-context-usage-indicator must be enabled');
+  assert.equal(savedFlags['enable-move-conversation-to-project'], true, 'enable-move-conversation-to-project must be enabled');
   assert.equal(win.localStorage.getItem('contextUsageIndicatorEnabled'), 'true', 'contextUsageIndicatorEnabled must default to "true"');
 
   const officialIndicator = doc.createElement('button');
@@ -1460,44 +1650,7 @@ async function runVerification() {
   );
   officialIndicator.remove();
 
-  const officialPanel = doc.createElement('div');
-  officialPanel.setAttribute('data-testid', 'context-usage-panel');
-  const hdrSpan = doc.createElement('span');
-  hdrSpan.textContent = 'Context window';
-  const subP = doc.createElement('p');
-  subP.className = 'font-mono tabular-nums';
-  subP.appendChild(doc.createTextNode('120K'));
-  subP.appendChild(doc.createTextNode(' of'));
-  subP.appendChild(doc.createTextNode(' '));
-  subP.appendChild(doc.createTextNode('983K'));
-  subP.appendChild(doc.createTextNode(' tokens used'));
-  const panelQuotaSpan = doc.createElement('span');
-  panelQuotaSpan.className = 'font-mono';
-  panelQuotaSpan.appendChild(doc.createTextNode('85'));
-  panelQuotaSpan.appendChild(doc.createTextNode('% left'));
-  const dt1 = doc.createElement('dt');
-  dt1.textContent = 'Instructions and tools';
-  const dt2 = doc.createElement('dt');
-  dt2.textContent = 'Conversation';
-  const dt3 = doc.createElement('dt');
-  dt3.textContent = 'Free';
-  officialPanel.appendChild(hdrSpan);
-  officialPanel.appendChild(subP);
-  officialPanel.appendChild(panelQuotaSpan);
-  officialPanel.appendChild(dt1);
-  officialPanel.appendChild(dt2);
-  officialPanel.appendChild(dt3);
-  doc.body.appendChild(officialPanel);
-  await new Promise((r) => setTimeout(r, 90));
-  assert.equal(hdrSpan.textContent, '上下文窗口');
-  assert.equal(subP.textContent, '120K / 983K Token 已用');
-  assert.equal(panelQuotaSpan.textContent, '85% 剩余');
-  assert.equal(dt1.textContent, '系统指令与工具');
-  assert.equal(dt2.textContent, '会话正文与工具结果');
-  assert.equal(dt3.textContent, '剩余可用空间');
-  officialPanel.remove();
-
-  console.log(`  [PASS 6] 1M 上下文环 (#agy-ctx-ring-pill) 与 v2.29.0 官方指示器退让/面板中文化核验通过: "${ringText}"`);
+  console.log(`  [PASS 6] 1M 上下文环 (#agy-ctx-ring-pill)、项目迁移开关与官方指示器自动退让核验通过: "${ringText}"`);
 
   // -------------------------------------------------------------------------
   // Verification 7: Workspace Clutter & macOS + Windows Temp Folder Filtering (plus non-temp guard)
@@ -1516,45 +1669,220 @@ async function runVerification() {
   );
 
   // -------------------------------------------------------------------------
-  // Verification 8: e93889f8 Collapsible Thinking UX (including nextToolDesc) & macOS setTitleBarOverlay Guard
+  // Verification 8: In-Conversation Work Project & Folder Switcher + macOS/Win TitleBar Guard
   // -------------------------------------------------------------------------
-  const inlineSummary = thinkBtn.querySelector('.agy-think-inline-summary');
-  assert.ok(inlineSummary, '.agy-think-inline-summary must be injected into thinking-collapsible-trigger');
+  const psApi = win.__AGY_V3__.projectSwitcher;
+  assert.ok(psApi, 'globalThis.__AGY_V3__.projectSwitcher API must be exposed');
+
+  // 8a. Trigger button mounted inline beside breadcrumb <nav> inside gqeWrap (never fixed, never overlapping)
+  const switcherBtn = doc.getElementById('agy-project-switcher-btn');
+  assert.ok(switcherBtn, '#agy-project-switcher-btn must be mounted beside breadcrumb <nav>');
+  assert.equal(switcherBtn.parentElement, gqeWrap, 'Trigger button must be mounted inside titlebar breadcrumb container');
+  assert.equal(breadcrumbNav.nextElementSibling, switcherBtn, 'Trigger button must sit right after breadcrumb <nav>');
+  assert.match(scopedStyle.textContent, /-webkit-app-region:\s*no-drag/, 'Trigger button CSS must set -webkit-app-region: no-drag');
+
+  // 8b. Path <-> file:/// URI bidirectional conversion (Windows Chinese path, UNC path, POSIX path)
+  const winCnUri = psApi.pathToFileUri('D:\\工作区示例');
+  assert.equal(winCnUri, 'file:///d%3A/%E5%B7%A5%E4%BD%9C%E5%8C%BA%E7%A4%BA%E4%BE%8B');
+  assert.equal(psApi.fileUriToDisplayPath(winCnUri), 'D:\\工作区示例');
+  assert.equal(psApi.normalizeFolderUriKey('file:///D:/%E5%B7%A5%E4%BD%9C%E5%8C%BA%E7%A4%BA%E4%BE%8B/'), psApi.normalizeFolderUriKey(winCnUri));
+  assert.equal(psApi.fileUriToDisplayPath(psApi.pathToFileUri('\\\\filesrv\\share\\docs')), '\\\\filesrv\\share\\docs');
+  assert.equal(psApi.fileUriToDisplayPath(psApi.pathToFileUri('/Users/ien/my project')), '/Users/ien/my project');
+
+  // 8c. Open popover -> loads ListProjects + ReadProjects, filters archived & temp diagnostic projects
+  psApi.open();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(psApi.isOpen(), true, 'Popover must be open after open()');
+  const popoverHost = doc.getElementById('agy-project-switcher-popover');
+  assert.ok(popoverHost && popoverHost.shadowRoot, '#agy-project-switcher-popover with Shadow DOM must exist');
+  assert.equal(popoverHost.style.display, 'block');
+  const psState1 = psApi.getState();
+  assert.equal(psState1.currentProjectId, 'proj-alpha', 'Must detect active conversation project from Redux store');
+  assert.deepEqual(
+    Array.from(psState1.projects.map((p) => p.id)),
+    ['proj-alpha', 'proj-beta'],
+    'Must filter out archived and temp diagnostic projects while putting current project first'
+  );
+
+  // 8c-2. Verify real rendered Shadow DOM controls (add-folder, replace-folder, remove-folder, move-project, search filter & keydown isolation)
+  const psPanel = popoverHost.shadowRoot.getElementById('ps-panel');
+  const renderedAddBtn = popoverHost.shadowRoot.querySelector('button[data-action="add-folder"]');
+  const renderedReplaceBtn = popoverHost.shadowRoot.querySelector('button[data-action="replace-folder"]');
+  const renderedRemoveBtn = popoverHost.shadowRoot.querySelector('button[data-action="remove-folder"]');
+  const renderedMoveBetaBtn = popoverHost.shadowRoot.querySelector('button[data-action="move-project"]');
+  assert.ok(renderedAddBtn, 'Rendered Shadow DOM must include button[data-action="add-folder"]');
+  assert.ok(renderedReplaceBtn, 'Rendered Shadow DOM must include button[data-action="replace-folder"]');
+  assert.ok(renderedRemoveBtn, 'Rendered Shadow DOM must include button[data-action="remove-folder"]');
+  assert.ok(renderedMoveBetaBtn, 'Rendered Shadow DOM must include button[data-action="move-project"] for non-current project');
+  assert.equal(renderedAddBtn.getAttribute('data-proj-id'), 'proj-alpha');
+
+  // Test search input live filtering without destroying #ps-search DOM node
+  const psSearchEl = popoverHost.shadowRoot.getElementById('ps-search');
+  assert.ok(psSearchEl, 'Rendered Shadow DOM must include #ps-search');
+  psSearchEl.value = '增强套件';
+  psSearchEl.dispatchEvent({ type: 'input' });
   assert.equal(
-    inlineSummary.textContent,
-    '排查 ipcHandlers.js 中 fs_1 未定义的潜在缺陷',
-    'Inline thinking summary must extract qualitative headline'
+    popoverHost.shadowRoot.getElementById('ps-search'),
+    psSearchEl,
+    'Search input DOM node must stay persistent across renders (no IME interruption)'
   );
-  assert.match(thinkLabelSpan.textContent, /思考 · 6s/, '"Thought for 6s" inside thinking button must be translated');
+  assert.match(popoverHost.shadowRoot.getElementById('ps-proj-count').textContent, /\(1\)/, 'Search filter must narrow project list to 1');
+  psSearchEl.value = '';
+  psSearchEl.dispatchEvent({ type: 'input' });
+  assert.match(popoverHost.shadowRoot.getElementById('ps-proj-count').textContent, /\(2\)/);
 
-  const inlineSummary2 = thinkBtn2.querySelector('.agy-think-inline-summary');
-  assert.ok(inlineSummary2, '.agy-think-inline-summary must be injected into second thinking trigger');
-  assert.match(
-    inlineSummary2.textContent,
-    /进而.*asar_inject_and_rollback\.py/,
-    'nextToolDesc derivation (e93889f8 lines 2965-2979) must synthesize headline from following tool step when thinking is English'
-  );
-
-  // Simulate click capture on thinkingBtn to expand -> sets data-agy-user-expanded="1"
-  let propagationStopped = false;
-  win.dispatchEvent({
-    type: 'click',
-    target: thinkBtn,
-    stopImmediatePropagation: () => {
-      propagationStopped = true;
-    },
+  // Verify non-Escape keydown inside #ps-panel stops propagation so host shortcuts never hijack typing
+  let panelKeyStopped = false;
+  psPanel.dispatchEvent({
+    type: 'keydown',
+    key: 'k',
+    code: 'KeyK',
     stopPropagation: () => {
-      propagationStopped = true;
+      panelKeyStopped = true;
     }
   });
-  assert.equal(
-    thinkBtn.getAttribute('data-agy-user-expanded'),
-    '1',
-    'Clicking collapsed thinking trigger must set data-agy-user-expanded="1"'
-  );
-  assert.equal(propagationStopped, true, 'Click capture must stop propagation when aria-expanded is already true');
+  assert.equal(panelKeyStopped, true, 'Non-Escape keydown inside #ps-panel must call stopPropagation');
 
-  // Verify macOS setTitleBarOverlay guard vs Windows
+  // Test clicking rendered button[data-action="add-folder"] via delegated click on #ps-panel
+  assert.equal(
+    psApi.getState().projects.find((p) => p.id === 'proj-alpha').folders.length,
+    1,
+    'Non-local vscode-remote:// folderUri must NOT be exposed as an editable local folder'
+  );
+  dialogPickQueue.push('E:\\沙盒点击测试目录');
+  psPanel.dispatchEvent({
+    type: 'click',
+    target: renderedAddBtn,
+    preventDefault: () => {},
+    stopPropagation: () => {}
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(
+    mockProjectsDb.get('proj-alpha').projectResources.resources.length,
+    4,
+    'Clicking rendered add-folder button must call UpdateProject and add picked folder'
+  );
+  // Clean up added folder (index 3) so 8e starts from clean 3-resource baseline
+  await psApi.removeFolderFromProject('proj-alpha', 3);
+  assert.equal(mockProjectsDb.get('proj-alpha').projectResources.resources.length, 3);
+
+  // 8d. Move conversation to another project via UpdateConversationAnnotations (and out of project)
+  const moveRes = await psApi.moveConversationToProject('proj-beta');
+  assert.equal(moveRes.ok, true);
+  const lastMoveCall = fetchCalls.filter((c) => String(c.url).endsWith('/UpdateConversationAnnotations')).pop();
+  assert.deepEqual(JSON.parse(JSON.stringify(lastMoveCall.body)), {
+    cascadeIds: [TEST_CID],
+    annotations: { projectId: 'proj-beta' },
+    mergeAnnotations: true
+  });
+  assert.equal(psApi.getState().currentProjectId, 'proj-beta');
+
+  const moveOutRes = await psApi.moveConversationToProject('outside-of-project');
+  assert.equal(moveOutRes.ok, true);
+  assert.equal(psApi.getState().currentProjectId, '');
+
+  // 8e. Add, replace, remove local folder on proj-alpha via window.dialog.showOpenDialog, preserving non-folder & vscode-remote:// resources!
+  dialogPickQueue.push('E:\\文档目录');
+  const addRes = await psApi.addFolderToProject('proj-alpha');
+  assert.equal(addRes.ok, true);
+  assert.equal(mockProjectsDb.get('proj-alpha').projectResources.resources.length, 4);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(mockProjectsDb.get('proj-alpha').projectResources.resources[1])),
+    { remoteResource: { type: 'drive', id: 'keep-me-intact' } },
+    'UpdateProject must preserve non-local remoteResource intact'
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(mockProjectsDb.get('proj-alpha').projectResources.resources[2])),
+    { folderUri: 'vscode-remote://ssh-remote+host/work' },
+    'UpdateProject must preserve non-file vscode-remote:// folderUri intact'
+  );
+  // Duplicate add must be safely deduplicated
+  dialogPickQueue.push('E:\\文档目录\\');
+  const dupRes = await psApi.addFolderToProject('proj-alpha');
+  assert.equal(dupRes.duplicate, true);
+  assert.equal(mockProjectsDb.get('proj-alpha').projectResources.resources.length, 4);
+
+  // Reject modifying or removing non-local remoteResource (index 1) AND non-file vscode-remote:// URI (index 2)
+  dialogPickQueue.push('E:\\不应覆盖');
+  const badReplace = await psApi.replaceFolderInProject('proj-alpha', 1);
+  assert.equal(badReplace.ok, false, 'Must refuse to overwrite a non-folder remoteResource slot');
+  dialogPickQueue.push('E:\\不应覆盖远程');
+  const badReplaceRemote = await psApi.replaceFolderInProject('proj-alpha', 2);
+  assert.equal(badReplaceRemote.ok, false, 'Must refuse to overwrite a non-file vscode-remote:// slot');
+  const badRemoveRemote = await psApi.removeFolderFromProject('proj-alpha', 2);
+  assert.equal(badRemoveRemote.ok, false, 'Must refuse to remove a non-file vscode-remote:// slot');
+
+  // Replace index 3 (E:\文档目录 -> E:\代码目录)
+  dialogPickQueue.push('E:\\代码目录');
+  const repRes = await psApi.replaceFolderInProject('proj-alpha', 3);
+  assert.equal(repRes.ok, true);
+  assert.equal(
+    psApi.fileUriToDisplayPath(mockProjectsDb.get('proj-alpha').projectResources.resources[3].folderUri),
+    'E:\\代码目录'
+  );
+
+  // Remove index 3 -> non-local slots [1] & [2] stay intact
+  const remRes = await psApi.removeFolderFromProject('proj-alpha', 3);
+  assert.equal(remRes.ok, true);
+  assert.equal(mockProjectsDb.get('proj-alpha').projectResources.resources.length, 3);
+  assert.equal(mockProjectsDb.get('proj-alpha').projectResources.resources[2].folderUri, 'vscode-remote://ssh-remote+host/work');
+
+  // 8e-2. ListProjects HTTP 500 OR HTTP 200 malformed JSON during openFolderAsNewConversation must fail closed and NEVER CreateProject or navigate
+  const createCountBeforeErr = fetchCalls.filter((c) => String(c.url).endsWith('/CreateProject')).length;
+  const navCountBeforeErr = routerNavCalls.length;
+  const locCountBeforeErr = locationAssignCalls.length;
+  win.__simulateNextListProjectsHttp500 = true;
+  dialogPickQueue.push('C:\\work\\antigravity-enhance-suite');
+  const listErrRes = await psApi.openFolderAsNewConversation();
+  assert.equal(listErrRes.ok, false, 'ListProjects failure must abort openFolderAsNewConversation');
+  assert.equal(
+    fetchCalls.filter((c) => String(c.url).endsWith('/CreateProject')).length,
+    createCountBeforeErr,
+    'ListProjects HTTP 500 must NEVER create a duplicate project'
+  );
+  win.__simulateNextListProjectsMalformedJson = true;
+  dialogPickQueue.push('C:\\work\\antigravity-enhance-suite');
+  const malformedRes = await psApi.openFolderAsNewConversation();
+  assert.equal(malformedRes.ok, false, 'HTTP 200 malformed JSON from ListProjects must fail closed');
+  assert.equal(
+    fetchCalls.filter((c) => String(c.url).endsWith('/CreateProject')).length,
+    createCountBeforeErr,
+    'HTTP 200 malformed JSON must NEVER create a duplicate project'
+  );
+  assert.equal(routerNavCalls.length, navCountBeforeErr, 'HTTP 200 malformed JSON must NEVER navigate via router');
+  assert.equal(locationAssignCalls.length, locCountBeforeErr, 'HTTP 200 malformed JSON must NEVER navigate via location');
+
+  // 8f. Pick a brand-new local folder -> CreateProject + router.navigate('/?project=<newId>') + Redux setLastSelectedProject
+  dialogPickQueue.push('F:\\新建工作区');
+  const navBefore = routerNavCalls.length;
+  const openNewRes = await psApi.openFolderAsNewConversation();
+  assert.equal(openNewRes.ok, true);
+  assert.equal(openNewRes.created, true, 'Unknown local folder must trigger CreateProject');
+  assert.equal(openNewRes.mode, 'router', 'Must use Fiber router.navigate for zero-reload transition');
+  assert.equal(routerNavCalls.length, navBefore + 1);
+  const navSearchOut = routerNavCalls[routerNavCalls.length - 1].search({ cascadeId: TEST_CID, project: 'proj-alpha' });
+  assert.equal(navSearchOut.cascadeId, undefined, 'New conversation navigation must strip old cascadeId');
+  assert.equal(navSearchOut.project, openNewRes.projectId, 'New conversation navigation must bind new projectId');
+  assert.equal(psApi.isOpen(), false, 'Opening a new conversation must close popover');
+
+  // 8f-2. Async rejected router.navigate() must be awaited, caught (zero unhandledRejection), and fall back to window.location.assign
+  const origRouterNav = mockRouter.navigate;
+  const locAssignBefore = locationAssignCalls.length;
+  mockRouter.navigate = () => Promise.reject(new Error('async route rejection'));
+  const navFallbackRes = await psApi.openNewConversationForProject('proj-beta');
+  mockRouter.navigate = origRouterNav;
+  assert.equal(navFallbackRes.ok, true);
+  assert.equal(navFallbackRes.mode, 'location', 'Rejected router.navigate Promise must fall back to location.assign');
+  assert.equal(locationAssignCalls.length, locAssignBefore + 1);
+  assert.match(locationAssignCalls[locationAssignCalls.length - 1], /\?project=proj-beta$/);
+
+  // 8g. Escape key closes popover cleanly
+  psApi.open();
+  assert.equal(psApi.isOpen(), true);
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', code: 'Escape', preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(psApi.isOpen(), false, 'Escape key must close project switcher popover');
+
+  // 8h. Verify macOS setTitleBarOverlay guard vs Windows (and confirm Alt+L / Alt+W stay removed)
   assert.equal(
     titleBarOverlayCalls.length,
     0,
@@ -1562,6 +1890,7 @@ async function runVerification() {
   );
   currentPlatform = 'Win32';
   let altWPrevented = false;
+  let altLPrevented = false;
   win.dispatchEvent({
     type: 'keydown',
     altKey: true,
@@ -1571,28 +1900,26 @@ async function runVerification() {
       altWPrevented = true;
     }
   });
+  win.dispatchEvent({
+    type: 'keydown',
+    altKey: true,
+    key: 'l',
+    code: 'KeyL',
+    preventDefault: () => {
+      altLPrevented = true;
+    }
+  });
   assert.equal(altWPrevented, false, 'Alt+W widescreen hotkey must stay removed');
-  assert.equal(htmlEl.getAttribute('data-agy-widescreen'), null, 'Alt+W must not re-enable data-agy-widescreen');
-  win.dispatchEvent({
-    type: 'keydown',
-    altKey: true,
-    key: 'l',
-    code: 'KeyL',
-    preventDefault: () => {}
-  });
-  win.dispatchEvent({
-    type: 'keydown',
-    altKey: true,
-    key: 'l',
-    code: 'KeyL',
-    preventDefault: () => {}
-  });
+  assert.equal(altLPrevented, false, 'Alt+L localization hotkey must stay removed');
+  if (typeof bridgePrefsCb === 'function') {
+    bridgePrefsCb({ revision: 9, global: { enabled: true, theme: 'native' } });
+  }
   assert.ok(
     titleBarOverlayCalls.length > 0,
     'setWindowTitleBarColors must invoke setTitleBarOverlay when platform is Win32'
   );
   console.log(
-    '  [PASS 8] 会话 e93889f8 思考流单句摘要 (含 nextToolDesc 14 行上下文推导)/点击展开修复与 macOS/Windows 标题栏平台守卫核验通过'
+    '  [PASS 8] 会话内工作项目与文件夹切换器（零遮挡内嵌/项目归属切换/文件夹增换删/选目录直开/Esc 关闭）及标题栏平台守卫通过'
   );
 
   // -------------------------------------------------------------------------
@@ -1804,14 +2131,35 @@ async function runVerification() {
 
   console.log('  [PASS 9] 方案三任务顶栏右上角上下文护航条 (#agy-ctx-guard) 零底栏占位、防误折叠与填词守卫 100% 通过');
 
-  // Cleanly dispose loader and verify restoration
+  // 10a. Delayed showOpenDialog resolving AFTER dispose() must NEVER trigger ReadProject/UpdateProject/CreateProject
+  let resolveDelayedDialog = null;
+  const origShowOpen = win.dialog.showOpenDialog;
+  win.dialog.showOpenDialog = () =>
+    new Promise((resolve) => {
+      resolveDelayedDialog = resolve;
+    });
+  const pendingAddPromise = psApi.addFolderToProject('proj-alpha');
+  const writesBeforeDispose = fetchCalls.filter((c) => /\/(ReadProject|UpdateProject|CreateProject)$/.test(String(c.url))).length;
+
+  // Cleanly dispose loader while dialog is pending and verify zero DOM residue & zero post-dispose writes
   win.__AGY_V3__.dispose();
+  if (resolveDelayedDialog) resolveDelayedDialog('E:\\卸载后绝不应写入');
+  const postDisposeAddRes = await pendingAddPromise;
+  win.dialog.showOpenDialog = origShowOpen;
+  assert.equal(postDisposeAddRes.ok, false, 'Pending addFolderToProject after dispose() must return ok=false');
+  assert.equal(
+    fetchCalls.filter((c) => /\/(ReadProject|UpdateProject|CreateProject)$/.test(String(c.url))).length,
+    writesBeforeDispose,
+    'dispose() during pending showOpenDialog must send ZERO post-dispose RPCs'
+  );
   assert.equal(win.__AGY_V3__.isDisposed(), true, 'Loader must report disposed=true after dispose()');
   assert.equal(doc.getElementById('agy-mission-hud-host'), null, 'dispose() must cleanly remove #agy-mission-hud-host');
   assert.equal(doc.getElementById('agy-ctx-guard'), null, 'dispose() must leave zero #agy-ctx-guard residue');
-  assert.equal(uiBtnText.nodeValue, 'New Conversation', 'dispose() must restore original English text');
-  console.log('  [PASS 10] Mode C 挂起与无损卸载还原 (dispose) 核验通过');
-  console.log('\n✅ 全部 10 大项（含 Grok 4.7 xhigh 审计与方案三上下文护航条边界断言）100% 通过！');
+  assert.equal(doc.getElementById('agy-project-switcher-btn'), null, 'dispose() must cleanly remove #agy-project-switcher-btn');
+  assert.equal(doc.getElementById('agy-project-switcher-popover'), null, 'dispose() must cleanly remove #agy-project-switcher-popover');
+  assert.equal(uiBtnText.nodeValue, '新建会话', 'Official UI text must remain intact after dispose()');
+  console.log('  [PASS 10] Mode C 挂起、延迟目录框卸载防写入与无损清理 (dispose) 核验通过');
+  console.log('\n✅ 全部 10 大项（含自建汉化退役、会话内项目/文件夹切换器、看门狗 10 项探针与方案三护航条）100% 通过！');
 }
 
 runVerification().catch((err) => {
