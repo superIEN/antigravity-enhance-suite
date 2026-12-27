@@ -808,13 +808,10 @@ def locate_utf8_and_uri_sites(data: bytes, funcs: dict):
 
 def locate_stream_retry_sites(data: bytes, funcs: dict):
     sites = []
-    ir_key = next(
-        (
-            k
-            for k in funcs
-            if k.endswith("/utils.IsRetryableAPIError") or k.endswith("/utils.isRetryableAPIError")
-        ),
-        None,
+    # Desktop v2.43.1+ exports a thin 128B wrapper `utils.IsRetryableAPIError` alongside the
+    # full 8KB implementation `utils.isRetryableAPIError`; prefer the implementation symbol first.
+    ir_key = next((k for k in funcs if k.endswith("/utils.isRetryableAPIError")), None) or next(
+        (k for k in funcs if k.endswith("/utils.IsRetryableAPIError")), None
     )
     ie_key = next(
         (
@@ -1371,12 +1368,17 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 "4885c97f344885d20f848f000000807a68000f8585000000b93c000000"
                 "48898c2480000000eb12909090909090909090909090909090909090"
             )
-            # v2.39.0+ / v2.40.0+ / CLI v1.5.27+: 58-byte block (rbx=timeoutSec at [rsp+0x60], rcx=cmdSpec, IsDaemon at +0x68, no-timeout join at +163)
-            rtl239_orig = bytes.fromhex(
-                "4885db0f849a000000488bb424b0020000488b3e4885ff747a"
-                "488bbf980000004885ff7469803f007510"
-                "4885c9bf0000000041b801000000eb77"
-            )
+            # v2.39.0+ / v2.43.1+ / CLI v1.5.27+ / CLI v1.6.4+: 58-byte block (rbx=timeoutSec at [rsp+0x60], rcx=cmdSpec, IsDaemon at +0x68, no-timeout join at +163)
+            # Stack slot for RunCommandHandler pointer shifted from [rsp+0x2b0] (v2.39-v2.42) to [rsp+0x2a0] (v2.43.1+ / CLI v1.6.4+).
+            def _build_rtl239_orig(handler_disp_hex: str) -> bytes:
+                return bytes.fromhex(
+                    f"4885db0f849a000000488bb424{handler_disp_hex}488b3e4885ff747a"
+                    "488bbf980000004885ff7469803f007510"
+                    "4885c9bf0000000041b801000000eb77"
+                )
+
+            rtl239_orig_2b0 = _build_rtl239_orig("b0020000")
+            rtl239_orig_2a0 = _build_rtl239_orig("a0020000")
             rtl239_patch = bytes.fromhex(
                 "4885db7f354885c90f8495000000807968000f858b000000bb3c000000"
                 "48895c2460eb16" + ("90" * 22)
@@ -1392,14 +1394,6 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                 "48898c2480000000eb1e" + ("90" * 30)
             )
             rtl_specs = (
-                (
-                    "RunCommandHandler.runTaskListeners (v2.39.0+ non-daemon 60s default timeout wakeup)",
-                    rtl239_orig,
-                    rtl239_patch,
-                    bytes.fromhex("4869c300ca9a3be8"),
-                    163,
-                    bytes.fromhex("4885c9bf0000000041b801000000"),
-                ),
                 (
                     "RunCommandHandler.runTaskListeners (v2.38.0+ non-daemon 60s default timeout wakeup)",
                     rtl238_orig,
@@ -1428,6 +1422,64 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
             if "time.NewTimer" in funcs:
                 new_timer_off = funcs["time.NewTimer"][0]
                 rtl_hits = []
+                # 1) v2.39.0+ / v2.43.1+ unified 58-byte family (single spec prevents Pass-2 duplicate conflict;
+                #    disambiguates [rsp+0x2a0] vs [rsp+0x2b0] on Pass-2 via unmodified post-NewTimer frame store).
+                tp239 = bytes.fromhex("4869c300ca9a3be8")
+                join239 = bytes.fromhex("4885c9bf0000000041b801000000")
+                for seq_kind, seq in (("orig_2a0", rtl239_orig_2a0), ("orig_2b0", rtl239_orig_2b0), ("patch", rtl239_patch)):
+                    s_idx = 0
+                    while True:
+                        p_idx = rtl_bytes.find(seq, s_idx)
+                        if p_idx == -1:
+                            break
+                        s_idx = p_idx + 1
+                        if p_idx + 58 + len(tp239) + 4 > len(rtl_bytes):
+                            continue
+                        if bytes(rtl_bytes[p_idx + 58 : p_idx + 58 + len(tp239)]) != tp239:
+                            continue
+                        call_rel = struct.unpack_from("<i", rtl_bytes, p_idx + 58 + len(tp239))[0]
+                        if (rtl_off + p_idx + 58 + len(tp239) + 4 + call_rel) != new_timer_off:
+                            continue
+                        if p_idx + 163 + len(join239) > len(rtl_bytes):
+                            continue
+                        if bytes(rtl_bytes[p_idx + 163 : p_idx + 163 + len(join239)]) != join239:
+                            continue
+                        # Always verify unmodified post-NewTimer frame store (`lea rcx, [rip+disp]; mov [rsp+0x168|0x160], rcx`)
+                        # on BOTH Pass-1 and Pass-2 so Pass-1 never accepts an input that Pass-2 cannot losslessly restore.
+                        post_off = p_idx + 58 + len(tp239) + 4 + 7
+                        post8 = bytes(rtl_bytes[post_off : post_off + 8]) if post_off + 8 <= len(rtl_bytes) else b""
+                        if seq_kind == "orig_2a0":
+                            if post8 == bytes.fromhex("48898c2468010000"):
+                                rtl_hits.append((
+                                    "RunCommandHandler.runTaskListeners (v2.43.1+ non-daemon 60s default timeout wakeup)",
+                                    rtl_off + p_idx,
+                                    rtl239_orig_2a0,
+                                    rtl239_patch,
+                                ))
+                        elif seq_kind == "orig_2b0":
+                            if post8 == bytes.fromhex("48898c2460010000"):
+                                rtl_hits.append((
+                                    "RunCommandHandler.runTaskListeners (v2.39.0+ non-daemon 60s default timeout wakeup)",
+                                    rtl_off + p_idx,
+                                    rtl239_orig_2b0,
+                                    rtl239_patch,
+                                ))
+                        else:
+                            if post8 == bytes.fromhex("48898c2468010000"):
+                                rtl_hits.append((
+                                    "RunCommandHandler.runTaskListeners (v2.43.1+ non-daemon 60s default timeout wakeup)",
+                                    rtl_off + p_idx,
+                                    rtl239_orig_2a0,
+                                    rtl239_patch,
+                                ))
+                            elif post8 == bytes.fromhex("48898c2460010000"):
+                                rtl_hits.append((
+                                    "RunCommandHandler.runTaskListeners (v2.39.0+ non-daemon 60s default timeout wakeup)",
+                                    rtl_off + p_idx,
+                                    rtl239_orig_2b0,
+                                    rtl239_patch,
+                                ))
+                # 2) Legacy v2.24.0-v2.38.0 specs
                 for label, cand_orig, cand_patch, timer_prefix, join_off, join_bytes in rtl_specs:
                     blk_len = len(cand_orig)
                     tp_len = len(timer_prefix)
@@ -1498,6 +1550,102 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
                         rc_patch,
                     ))
                     break
+            else:
+                # v2.43.1+ / CLI v1.6.4+: waitInBackground was retired into tasks.CommandTaskActor;
+                # (*RunCommandTool).runCommand computes notificationTimeoutSec into [rsp+out_disp]
+                # right before CALL tools.backgroundTaskTitle (88B self-contained block).
+                bt_key = next((k for k in funcs if k.endswith("/tools.backgroundTaskTitle")), None)
+                ps_key_rc = next((k for k in funcs if k.endswith("/tools.(*RunCommandTool).ParameterSchema")), None)
+                ps_flag_off_rc = None
+                if ps_key_rc:
+                    ps_o, ps_s = funcs[ps_key_rc]
+                    ps_b = data[ps_o : ps_o + ps_s]
+                    ps_m = [oh for oh in ("50", "48", "28") if bytes.fromhex(f"0fb670{oh}4084f6") in ps_b]
+                    if len(ps_m) == 1:
+                        ps_flag_off_rc = ps_m[0]
+
+                def _build_rc243_orig(tool_disp: bytes, flag_hex: str, spec_disp: bytes, out_disp: bytes) -> bytes:
+                    return (
+                        b"\x48\x8b\xb4\x24" + tool_disp
+                        + bytes.fromhex(f"807e{flag_hex}00752a488b364885f6742f488bb6980000000f1f004885f67420803e00740e")
+                        + b"\x48\x8b\xb4\x24" + spec_disp
+                        + bytes.fromhex("4c8b4638eb18")
+                        + b"\x48\x8b\xb4\x24" + spec_disp
+                        + bytes.fromhex("4531c0eb0b")
+                        + b"\x48\x8b\xb4\x24" + spec_disp
+                        + bytes.fromhex("4531c0")
+                        + b"\x4c\x89\x84\x24" + out_disp
+                    )
+
+                def _build_rc243_patch(tool_disp: bytes, spec_disp: bytes, out_disp: bytes) -> bytes:
+                    # Preserve leading mov rsi, [rsp+tool_disp] so Pass-2 rollback recovers exact tool_disp;
+                    # then rsi=cmdSpec, r8=0 if IsDaemon([rsi+0x30])!=0 else max(cmdSpec.NotificationTimeoutSeconds, 60) -> [rsp+out_disp].
+                    return (
+                        b"\x48\x8b\xb4\x24" + tool_disp
+                        + b"\x48\x8b\xb4\x24" + spec_disp
+                        + bytes.fromhex("4531c0807e3000750f4c8b46384d85c07f0641b83c000000")
+                        + b"\x4c\x89\x84\x24" + out_disp
+                        + bytes.fromhex("eb26")
+                        + (b"\x90" * 38)
+                    )
+
+                bt_prologue = bytes.fromhex("488b4610488b5e18488b0e488b7e08e8")
+                rc243_hits = []
+                # Require ParameterSchema flag offset on BOTH Pass-1 and Pass-2 so Pass-1 fails closed
+                # whenever Pass-2 rollback evidence is missing or disagrees with the original block.
+                if bt_key and ps_flag_off_rc is not None:
+                    bt_off = funcs[bt_key][0]
+                    scan_i = 0
+                    while True:
+                        call_sig_pos = rc_bytes.find(bt_prologue, scan_i)
+                        if call_sig_pos == -1 or call_sig_pos + len(bt_prologue) + 4 > len(rc_bytes):
+                            break
+                        scan_i = call_sig_pos + 1
+                        call_rel = struct.unpack_from("<i", rc_bytes, call_sig_pos + len(bt_prologue))[0]
+                        if (rc_off + call_sig_pos + len(bt_prologue) + 4 + call_rel) != bt_off:
+                            continue
+                        if call_sig_pos < 88:
+                            continue
+                        blk_off = call_sig_pos - 88
+                        blk = bytes(rc_bytes[blk_off : call_sig_pos])
+                        if blk[0:4] != b"\x48\x8b\xb4\x24":
+                            continue
+                        tool_disp = blk[4:8]
+                        td_val = struct.unpack("<I", tool_disp)[0]
+                        if not (0x40 <= td_val <= 0x1000) or (td_val & 0x7) != 0:
+                            continue
+                        # Check unpatched form (flag offset MUST match ParameterSchema exactly)
+                        if blk[42:46] == b"\x48\x8b\xb4\x24" and blk[80:84] == b"\x4c\x89\x84\x24":
+                            spec_disp = blk[46:50]
+                            out_disp = blk[84:88]
+                            sd_val = struct.unpack("<I", spec_disp)[0]
+                            od_val = struct.unpack("<I", out_disp)[0]
+                            if (0x40 <= sd_val <= 0x1000) and (sd_val & 0x7) == 0 and (0x20 <= od_val <= 0x1000) and (od_val & 0x7) == 0:
+                                if blk == _build_rc243_orig(tool_disp, ps_flag_off_rc, spec_disp, out_disp):
+                                    rc243_hits.append((
+                                        "RunCommandTool.runCommand (v2.43.1+ non-daemon 60s default timeout wakeup)",
+                                        rc_off + blk_off,
+                                        blk,
+                                        _build_rc243_patch(tool_disp, spec_disp, out_disp),
+                                    ))
+                                    continue
+                        # Check already-patched form
+                        if blk[8:12] == b"\x48\x8b\xb4\x24" and blk[40:44] == b"\x4c\x89\x84\x24":
+                            spec_disp = blk[12:16]
+                            out_disp = blk[44:48]
+                            sd_val = struct.unpack("<I", spec_disp)[0]
+                            od_val = struct.unpack("<I", out_disp)[0]
+                            if (0x40 <= sd_val <= 0x1000) and (sd_val & 0x7) == 0 and (0x20 <= od_val <= 0x1000) and (od_val & 0x7) == 0:
+                                exp_patch = _build_rc243_patch(tool_disp, spec_disp, out_disp)
+                                if blk == exp_patch:
+                                    rc243_hits.append((
+                                        "RunCommandTool.runCommand (v2.43.1+ non-daemon 60s default timeout wakeup)",
+                                        rc_off + blk_off,
+                                        _build_rc243_orig(tool_disp, ps_flag_off_rc, spec_disp, out_disp),
+                                        exp_patch,
+                                    ))
+                if len(rc243_hits) == 1:
+                    sites.append(rc243_hits[0])
 
     if is_macho_arm64(data):
         # Site 16 (v2.28.0+ ARM64): (*runningCommand).waitInBackground non-daemon 60s default NotificationTimeoutSeconds wakeup
@@ -1950,6 +2098,11 @@ def locate_bg_task_timeout_sites(data: bytes, funcs: dict):
         mw2_off, mw2_sz = funcs[mw2_key]
         mw2_bytes = data[mw2_off : mw2_off + mw2_sz]
         mw2_candidates = [
+            # v2.43.1+ / CLI v1.6.4+: movzx edx, byte ptr [rsp+0x2e]; test dl, dl; jz +0x6c; mov rax, [rsp+0xe0]
+            (
+                bytes.fromhex("0fb654242e84d2746c488b8424e0000000"),
+                bytes.fromhex("0fb654242e84d29090488b8424e0000000"),
+            ),
             # v2.40.0+: movzx edx, byte ptr [rsp+0x2e]; test dl, dl; jz +0x5b; mov rax, [rsp+0xe8]
             (
                 bytes.fromhex("0fb654242e84d2745b488b8424e8000000"),

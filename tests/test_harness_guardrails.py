@@ -2460,6 +2460,7 @@ class V240AdaptationTests(unittest.TestCase):
         call_rel_pos = rtl_pos + 58 + len(rtl239_tp)
         rtl_buf[rtl_pos + 58 : call_rel_pos] = rtl239_tp
         rtl_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", nt_off - (rtl_fn_off + call_rel_pos + 4))
+        rtl_buf[call_rel_pos + 4 + 7 : call_rel_pos + 4 + 15] = bytes.fromhex("48898c2460010000")
         rtl_buf[rtl_pos + 163 : rtl_pos + 163 + len(rtl239_join)] = rtl239_join
         rtl_funcs = {"time.NewTimer": (nt_off, 16), rtl_sym: (rtl_fn_off, len(rtl_buf))}
         # Negative: missing time.NewTimer rejected
@@ -3174,6 +3175,241 @@ class V242AdaptationTests(unittest.TestCase):
         patched_v241 = build_asar.patch_main_js(sample_v241)
         self.assertNotIn("resetComputerBrowserDeniedState", patched_v241)
         self.assertIn("global.__agyWriteLiveHubSession?.(newPort)", patched_v241)
+
+
+class V2431AdaptationTests(unittest.TestCase):
+    """Regression tests for Antigravity Desktop v2.43.1 & CLI v1.6.4 (Sites 13/15/16/20 & preload flag)."""
+
+    def test_v2431_site13_prefers_impl_over_exported_wrapper(self) -> None:
+        import struct
+        from src import patch_sites
+
+        image_base = 0x140000000
+        buf = bytearray(0x3000)
+        pe_off = 0x80
+        struct.pack_into("<I", buf, 0x3C, pe_off)
+        struct.pack_into("<H", buf, pe_off + 6, 2)
+        struct.pack_into("<H", buf, pe_off + 20, 0xF0)
+        struct.pack_into("<Q", buf, pe_off + 48, image_base)
+        sec_off = pe_off + 24 + 0xF0
+        buf[sec_off : sec_off + 5] = b".text"
+        struct.pack_into("<IIII", buf, sec_off + 8, 0x1000, 0x1000, 0x1000, 0x200)
+        sec1 = sec_off + 40
+        buf[sec1 : sec1 + 6] = b".rdata"
+        struct.pack_into("<IIII", buf, sec1 + 8, 0x1000, 0x2000, 0x1000, 0x1200)
+
+        s13_str = b"incomplete envelope: unexpected EOF"
+        buf[0x1200 : 0x1200 + len(s13_str)] = s13_str
+        s13_rva = 0x2000
+
+        # Exported wrapper at 0x300 (128B, no string ref) + real unexported impl at 0x400
+        impl_off = 0x400
+        impl_rva = 0x1200
+        disp13 = s13_rva - (impl_rva + 4 + 7)
+        impl_code = b"\x90\xff\xd1\x90" + b"\x48\x8d\x0d" + struct.pack("<i", disp13) + b"\xbf\x23\x00\x00\x00\xc3"
+        buf[impl_off : impl_off + len(impl_code)] = impl_code
+        buf[0x300:0x380] = b"\x90" * 0x80
+
+        funcs = {
+            "google3/third_party/jetski/cortex/utils/utils.IsRetryableAPIError": (0x300, 0x80),
+            "google3/third_party/jetski/cortex/utils/utils.isRetryableAPIError": (impl_off, len(impl_code)),
+        }
+        sites = patch_sites.locate_stream_retry_sites(bytes(buf), funcs)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0][1], impl_off + 4)
+
+    def test_v2431_site15_and_site20_roundtrip_and_disambiguation(self) -> None:
+        import struct
+        from src import patch_sites
+
+        nt_off = 0x40
+        rtl_sym = "google3/third_party/jetski/cortex/handlers/handlers.(*RunCommandHandler).runTaskListeners"
+        mw2_sym = "google3/third_party/oneharness/internal/agentexecutor/agentexecutor.(*AgentExecutor).startMessageWatcherLocked.func2"
+        tp239 = bytes.fromhex("4869c300ca9a3be8")
+        join239 = bytes.fromhex("4885c9bf0000000041b801000000")
+
+        # 1. Site 15: disambiguate [rsp+0x2a0] (v2.43.1+, post-store [rsp+0x168]) vs [rsp+0x2b0] (v2.39-v2.42, post-store [rsp+0x160])
+        for label, disp_hex, post_store_hex in (
+            ("v2431_0x2a0", "a0020000", "48898c2468010000"),
+            ("v239_0x2b0", "b0020000", "48898c2460010000"),
+        ):
+            rtl_orig = bytes.fromhex(
+                f"4885db0f849a000000488bb424{disp_hex}488b3e4885ff747a"
+                "488bbf980000004885ff7469803f007510"
+                "4885c9bf0000000041b801000000eb77"
+            )
+            self.assertEqual(len(rtl_orig), 58)
+            rtl_fn_off = 0x100
+            rtl_pos = 0x20
+            rtl_buf = bytearray(b"\x90" * 0x400)
+            rtl_buf[rtl_pos : rtl_pos + 58] = rtl_orig
+            call_rel_pos = rtl_pos + 58 + len(tp239)
+            rtl_buf[rtl_pos + 58 : call_rel_pos] = tp239
+            rtl_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", nt_off - (rtl_fn_off + call_rel_pos + 4))
+            post_store_pos = call_rel_pos + 4 + 7
+            rtl_buf[post_store_pos : post_store_pos + 8] = bytes.fromhex(post_store_hex)
+            rtl_buf[rtl_pos + 163 : rtl_pos + 163 + len(join239)] = join239
+
+            img = bytearray(b"\x00" * 0x600)
+            img[rtl_fn_off : rtl_fn_off + len(rtl_buf)] = rtl_buf
+            funcs = {"time.NewTimer": (nt_off, 16), rtl_sym: (rtl_fn_off, len(rtl_buf))}
+            p1 = patch_sites.locate_bg_task_timeout_sites(bytes(img), funcs)
+            self.assertEqual(len(p1), 1, label)
+            self.assertEqual(p1[0][2], rtl_orig, label)
+            img_p = bytearray(img)
+            img_p[rtl_fn_off + rtl_pos : rtl_fn_off + rtl_pos + 58] = p1[0][3]
+            p2 = patch_sites.locate_bg_task_timeout_sites(bytes(img_p), funcs)
+            self.assertEqual(p2, p1, f"{label} pass-2 exact rollback")
+
+            # Negative: unknown post-NewTimer frame store (or NOPs) must fail closed on BOTH Pass 1 and Pass 2
+            for bad_post in (bytes.fromhex("48898c2470010000"), b"\x90" * 8):
+                img_bad_p1 = bytearray(img)
+                img_bad_p1[rtl_fn_off + post_store_pos : rtl_fn_off + post_store_pos + 8] = bad_post
+                self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_bad_p1), funcs), [], f"{label} p1 fail-closed")
+                img_bad_p2 = bytearray(img_p)
+                img_bad_p2[rtl_fn_off + post_store_pos : rtl_fn_off + post_store_pos + 8] = bad_post
+                self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_bad_p2), funcs), [], f"{label} p2 fail-closed")
+
+        # 2. Site 20: v2.43.1+ / CLI v1.6.4+ jz +0x6c; mov rax, [rsp+0xe0]
+        mw2_orig = bytes.fromhex("0fb654242e84d2746c488b8424e0000000")
+        mw2_patch = bytes.fromhex("0fb654242e84d29090488b8424e0000000")
+        img20 = b"\x00" * 32 + mw2_orig
+        f20 = {mw2_sym: (32, len(mw2_orig))}
+        s20_p1 = patch_sites.locate_bg_task_timeout_sites(img20, f20)
+        self.assertEqual(len(s20_p1), 1)
+        self.assertEqual(s20_p1[0][2:], (mw2_orig, mw2_patch))
+        s20_p2 = patch_sites.locate_bg_task_timeout_sites(b"\x00" * 32 + mw2_patch, f20)
+        self.assertEqual(s20_p2, s20_p1)
+
+    def test_v2431_site16_runcommand_dynamic_and_cpu(self) -> None:
+        import platform
+        import struct
+        from src import patch_sites
+
+        rc_sym = "google3/third_party/oneharness/internal/tools/tools.(*RunCommandTool).runCommand"
+        bt_sym = "google3/third_party/oneharness/internal/tools/tools.backgroundTaskTitle"
+        ps_sym = "google3/third_party/oneharness/internal/tools/tools.(*RunCommandTool).ParameterSchema"
+        bt_off = 0x40
+        rc_fn_off = 0x100
+        ps_fn_off = 0x400
+        bt_pro = bytes.fromhex("488b4610488b5e18488b0e488b7e08e8")
+        patch_block_88 = None
+
+        for off_hex, tool_disp, spec_disp, out_disp in (
+            ("50", 0x238, 0x248, 0xC8),
+            ("48", 0x230, 0x240, 0xD0),
+            ("28", 0x220, 0x230, 0xC0),
+        ):
+            orig_88 = (
+                b"\x48\x8b\xb4\x24" + struct.pack("<I", tool_disp)
+                + bytes.fromhex(f"807e{off_hex}00752a488b364885f6742f488bb6980000000f1f004885f67420803e00740e")
+                + b"\x48\x8b\xb4\x24" + struct.pack("<I", spec_disp)
+                + bytes.fromhex("4c8b4638eb18")
+                + b"\x48\x8b\xb4\x24" + struct.pack("<I", spec_disp)
+                + bytes.fromhex("4531c0eb0b")
+                + b"\x48\x8b\xb4\x24" + struct.pack("<I", spec_disp)
+                + bytes.fromhex("4531c0")
+                + b"\x4c\x89\x84\x24" + struct.pack("<I", out_disp)
+            )
+            self.assertEqual(len(orig_88), 88)
+
+            rc_buf = bytearray(b"\x90" * 0x200)
+            rc_buf[0x20 : 0x20 + 88] = orig_88
+            rc_buf[0x20 + 88 : 0x20 + 88 + len(bt_pro)] = bt_pro
+            call_rel_pos = 0x20 + 88 + len(bt_pro)
+            rc_buf[call_rel_pos : call_rel_pos + 4] = struct.pack("<i", bt_off - (rc_fn_off + call_rel_pos + 4))
+
+            ps_buf = bytes.fromhex(f"48898424c80200000fb670{off_hex}4084f60f8421010000")
+            img = bytearray(b"\x00" * 0x500)
+            img[rc_fn_off : rc_fn_off + len(rc_buf)] = rc_buf
+            img[ps_fn_off : ps_fn_off + len(ps_buf)] = ps_buf
+            funcs = {bt_sym: (bt_off, 16), rc_sym: (rc_fn_off, len(rc_buf)), ps_sym: (ps_fn_off, len(ps_buf))}
+
+            p1 = patch_sites.locate_bg_task_timeout_sites(bytes(img), funcs)
+            self.assertEqual(len(p1), 1, off_hex)
+            self.assertIn("v2.43.1+", p1[0][0])
+            self.assertEqual(p1[0][1], rc_fn_off + 0x20)
+            self.assertEqual(p1[0][2], orig_88)
+            self.assertEqual(len(p1[0][3]), 88)
+            if off_hex == "50":
+                patch_block_88 = p1[0][3]
+
+            img_p = bytearray(img)
+            img_p[rc_fn_off + 0x20 : rc_fn_off + 0x20 + 88] = p1[0][3]
+            p2 = patch_sites.locate_bg_task_timeout_sites(bytes(img_p), funcs)
+            self.assertEqual(p2, p1, f"Pass-2 exact rollback mismatch for +0x{off_hex}")
+
+            # Negative: missing ParameterSchema must fail closed on BOTH Pass 1 and Pass 2
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img), {bt_sym: (bt_off, 16), rc_sym: (rc_fn_off, len(rc_buf))}), [])
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_p), {bt_sym: (bt_off, 16), rc_sym: (rc_fn_off, len(rc_buf))}), [])
+
+            # Negative: ParameterSchema offset disagreeing with original block must fail closed on Pass 1
+            other_off = "48" if off_hex != "48" else "50"
+            img_mismatch = bytearray(img)
+            img_mismatch[ps_fn_off : ps_fn_off + len(ps_buf)] = bytes.fromhex(f"48898424c80200000fb670{other_off}4084f60f8421010000")
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_mismatch), funcs), [], f"mismatch {off_hex} vs {other_off}")
+
+            # Negative: wrong CALL target fails closed
+            img_bad_call = bytearray(img)
+            img_bad_call[rc_fn_off + call_rel_pos : rc_fn_off + call_rel_pos + 4] = struct.pack("<i", (bt_off + 0x20) - (rc_fn_off + call_rel_pos + 4))
+            self.assertEqual(patch_sites.locate_bg_task_timeout_sites(bytes(img_bad_call), funcs), [])
+
+        # Real x86_64 CPU execution of v2.43.1 Site 16 88-byte block:
+        # verifies [rsp+0xc8] output & live-out rsi == cmdSpec across all 5 (is_daemon, sec) cases!
+        if sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64"):
+            import ctypes
+
+            assert patch_block_88 is not None and len(patch_block_88) == 88
+            kernel32 = ctypes.windll.kernel32
+            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            kernel32.VirtualAlloc.restype = ctypes.c_void_p
+            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            kernel32.VirtualFree.restype = ctypes.c_int
+
+            # Win64 ABI: rcx=cmdSpec_ptr, rdx=out_arr ([out+0]=out_sec, [out+8]=rsi_live_out)
+            # Allocate 0x280 stack frame, store dummy tool_ptr at [rsp+0x238], cmdSpec at [rsp+0x248],
+            # init [rsp+0xc8] = -999, run patch_block_88, read back [rsp+0xc8] & rsi into out_arr!
+            pro = (
+                bytes.fromhex("564881ec80020000")                  # push rsi; sub rsp, 0x280
+                + bytes.fromhex("48898c2448020000")                # mov [rsp+0x248], rcx (cmdSpec)
+                + bytes.fromhex("48c784243802000077665544")        # mov qword [rsp+0x238], 0x44556677 (dummy tool)
+                + bytes.fromhex("48c78424c800000019fcffff")        # mov qword [rsp+0xc8], -999
+            )
+            epi = (
+                bytes.fromhex("488b8424c8000000")                  # mov rax, [rsp+0xc8]
+                + bytes.fromhex("488902")                          # mov [rdx], rax
+                + bytes.fromhex("48897208")                        # mov [rdx+8], rsi (live-out cmdSpec!)
+                + bytes.fromhex("4881c4800200005ec3")              # add rsp, 0x280; pop rsi; ret
+            )
+            code = pro + patch_block_88 + epi
+            mem = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x40)
+            self.assertTrue(mem)
+            try:
+                ctypes.memmove(mem, code, len(code))
+                fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(mem)
+                for is_daemon, in_sec, exp_out in (
+                    (0, 0, 60),
+                    (0, -10, 60),
+                    (0, 120, 120),
+                    (1, 0, 0),
+                    (1, 120, 0),
+                ):
+                    cmd_spec = (ctypes.c_uint8 * 0x48)()
+                    cmd_spec[0x30] = is_daemon
+                    ctypes.memmove(ctypes.addressof(cmd_spec) + 0x38, struct.pack("<q", in_sec), 8)
+                    out_arr = (ctypes.c_int64 * 2)()
+                    fn(ctypes.byref(cmd_spec), ctypes.byref(out_arr))
+                    self.assertEqual(out_arr[0], exp_out, (is_daemon, in_sec))
+                    self.assertEqual(out_arr[1], ctypes.addressof(cmd_spec), "Live-out rsi must hold cmdSpec")
+            finally:
+                kernel32.VirtualFree(mem, 0, 0x8000)
+
+    def test_v2431_preload_enables_move_conversation_to_project(self) -> None:
+        from src import build_asar
+
+        sample_preload = "const electron_1 = require('electron');\n"
+        patched = build_asar.patch_preload_js(sample_preload)
+        self.assertIn("'enable-move-conversation-to-project': true", patched)
 
 
 if __name__ == "__main__":

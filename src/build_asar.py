@@ -665,6 +665,7 @@ if (typeof isRemoteWindow === 'undefined' || !isRemoteWindow) {
                 'enable-input-autocomplete': true,
                 'enable-sidebar-unread-dot': true,
                 'enable-conversation-groups': true,
+                'enable-move-conversation-to-project': true,
                 'enable-split-view': true,
                 'enable-thought-editing': true,
                 'enable-thought-steering-from-selection': true,
